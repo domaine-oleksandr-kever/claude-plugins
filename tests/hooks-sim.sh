@@ -6110,6 +6110,16 @@ for spec in "meetdomaine:https://github.com/meetdomaine/elc-theme.git:true" "mee
   DH_IN="{\"session_id\":\"s-dom-$name\",\"agent_type\":\"general-purpose\",\"agent_id\":\"a1\"}"; dh base SubagentStart
   if [ "$want" = true ]; then assert_contains "DH5b-sub-$name" "$(dh_ctx)" "$CA"; else assert_absent "DH5b-sub-$name" "$(dh_ctx)" "Co-Authored-By"; fi
 done
+# BASE_DOMAINE_OWNERS adds client orgs: any case, comma- or space-separated, empty items ignored; an unlisted owner stays out.
+rm -rf "$DH/repo-client"; mkdir -p "$DH/repo-client"; git -C "$DH/repo-client" init -q 2>/dev/null
+git -C "$DH/repo-client" remote add origin "git@github.com:Acme-Client/storefront.git"
+for spec in "listed:,other,,acme-client:true" "upper:ACME-CLIENT:true" "unlisted:acme:false" "unset::false"; do
+  name="${spec%%:*}"; rest="${spec#*:}"; want="${rest##*:}"; owners="${rest%:*}"
+  DH_IN="{\"session_id\":\"s-own-$name\",\"cwd\":\"$DH/repo-client\",\"source\":\"startup\"}"; DH_ENV="BASE_DOMAINE_OWNERS=$owners" dh base SessionStart 0
+  assert_eq "DH5b-owners-$name" "$(dh_json "$(BLOG "s-own-$name")/conventions.base.json" 'j.domaine')" "$want"
+  if [ "$want" = true ]; then assert_contains "DH5b-owners-core-$name" "$(dh_ctx)" "$CA"; else assert_absent "DH5b-owners-core-$name" "$(dh_ctx)" "Co-Authored-By"; fi
+done
+assert_eq DH5b-owners-spaces "$(BASE_DOMAINE_OWNERS='  other   Acme-Client ' node -e 'process.stdout.write(String(require(process.argv[1]).domaineRepo(process.argv[2])))' "$BR/hooks/conventions.cjs" "$DH/repo-client")" "true"
 DH_IN='{"session_id":"s-dom-meetdomaine","agent_type":"base:bug-hunter","agent_id":"a2"}'; dh base SubagentStart
 assert_absent DH5b-sub-reader "$(dh_ctx)" "Co-Authored-By"
 DH_IN='{"session_id":"s-dom-nomarker","agent_type":"general-purpose","agent_id":"a3"}'; dh base SubagentStart
@@ -6201,6 +6211,14 @@ printf '{"version":2,"plugins":{"base@domaine":[{"scope":"user","installPath":"/
 assert_eq DH7b-same "$(dh_syn "$S")" "base plugin root: $S"
 printf '{"version":2,"plugins":{"base@domaine":[{"scope":"user","installPath":"/c/base/99.0.0","version":"99.0.0"}]}}' > "$C/plugins/installed_plugins.json"
 assert_eq DH7b-install-root "$(dh_syn "$BR")" "base plugin root: $BR"
+# The same line for the claude.ai account copy the desktop app loads, against the config dir in use (not beside the copy).
+RPM="$DH_HOME/Library/Application Support/Claude/local-agent-mode-sessions/org-1/user-1/rpm/plugin_01abc"; mkdir -p "$(dirname "$RPM")"; cp -R "$ROOT/plugins/base" "$RPM"
+assert_eq DH7b-rpm-older "$(dh_syn "$RPM")" "base plugin root: $RPM
+base: this session loaded the claude.ai account copy $SV that the Claude desktop app loads ($RPM); the marketplace install is 99.0.0 — re-upload the plugin in claude.ai or remove it there"
+printf '{"version":2,"plugins":{"base@domaine":[{"scope":"user","installPath":"/c/base","version":"%s"}]}}' "$SV" > "$C/plugins/installed_plugins.json"
+assert_eq DH7b-rpm-same "$(dh_syn "$RPM")" "base plugin root: $RPM"
+rm "$C/plugins/installed_plugins.json"
+assert_eq DH7b-rpm-no-record "$(dh_syn "$RPM")" "base plugin root: $RPM"
 
 # DH8: the rule variant — surfaceless for an SDK entrypoint or a remote session, else the drawn offer rule.
 dh_home rule; dh_in s-rule SessionStart '"source":"startup"'

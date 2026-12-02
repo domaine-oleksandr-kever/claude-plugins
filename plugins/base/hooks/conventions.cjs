@@ -2,7 +2,7 @@
 /*
  * conventions.cjs — base's conventions as Claude Code command hooks (hooks/hooks.json), the one channel
  * that reaches the model on every login. Text: conventions-text.json. Modes (argv):
- *   start core   SessionStart: root line (+ a stale synced-copy line), comment discipline, task workspace, outside content, Shopify,
+ *   start core   SessionStart: root line (+ a stale claude.ai account-copy line), comment discipline, task workspace, outside content, Shopify,
  *                browser checks
  *   start rules  SessionStart: lean code (BASE_LEAN), writing style (BASE_STE), edit delegation (BASE_EDIT_MODEL), dogfood section
  *   subagent     SubagentStart: the share of the agent type on stdin; records the agent_type in
@@ -52,6 +52,13 @@ function readJson(file) {
 
 const envelope = (event, text) => JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: text } });
 const abs = (p) => ((p || '').trim().startsWith('/') ? p.trim().replace(/\/+$/, '') : '');
+/**
+ * Which claude.ai account copy a plugin root is: `synced` (`<config dir>/plugins/synced/<account>/…`), `rpm` (the upload
+ * the Claude desktop app loads, `…/local-agent-mode-sessions/<org>/<user>/rpm/plugin_<id>`), else null.
+ */
+const accountCopy = (root) =>
+  /[\\/]plugins[\\/]synced[\\/]/.test(root || '') ? 'synced'
+  : /[\\/]local-agent-mode-sessions[\\/][^\\/]+[\\/][^\\/]+[\\/]rpm[\\/]plugin_/.test(root || '') ? 'rpm' : null;
 
 /**
  * `<DOMAINE_LOG_DIR>/<session>`, else `$HOME/.claude/domaine/log/<session>`; with `spare`, `<TMPDIR or /tmp>/domaine-log/<session>`.
@@ -96,7 +103,7 @@ function login() {
   const file = ED_() ? ED_().loginFile(process.env.HOME, process.env.CLAUDE_CONFIG_DIR) : null;
   const a = ((file && readJson(file)) || {}).oauthAccount || {};
   const org = typeof a.organizationType === 'string' ? a.organizationType : null;
-  const label = /^claude_(team|enterprise)$/.test(org) ? 'work' : /^claude_(max|pro)$/.test(org) ? 'personal' : !org && ROOT.includes('/plugins/synced/') ? 'synced sandbox' : 'unknown';
+  const label = /^claude_(team|enterprise)$/.test(org) ? 'work' : /^claude_(max|pro)$/.test(org) ? 'personal' : !org && accountCopy(ROOT) === 'synced' ? 'synced sandbox' : 'unknown';
   loginMemo = { label, org, file, account: typeof a.accountUuid === 'string' ? a.accountUuid : '' };
   return loginMemo;
 }
@@ -238,16 +245,23 @@ const ED_ = () => (edMod === undefined ? (edMod = tryRequire('../scripts/edit-de
 const DOC_ = () => (doctorMod === undefined ? (doctorMod = tryRequire('../scripts/doctor.cjs')) : doctorMod);
 const section = (name) => T_()[name].split('<base root>').join(ROOT);
 
-/** The line after the root line when base runs from a claude.ai-synced copy older than the install record in the same config dir; '' otherwise. */
-function syncedCopyLine(cwd) {
-  const at = ROOT.indexOf('/plugins/synced/');
-  const doc = at > 0 ? DOC_() : null;
+/**
+ * The line after the root line when base runs from a claude.ai account copy older than the install record — a synced
+ * copy: of its own config dir; the desktop app's upload: of the config dir in use — '' otherwise.
+ */
+function accountCopyLine(cwd) {
+  const kind = accountCopy(ROOT);
+  const doc = kind ? DOC_() : null;
   if (!doc) return '';
+  const cfg = kind === 'synced' ? ROOT.slice(0, ROOT.search(/[\\/]plugins[\\/]synced[\\/]/)) : abs(process.env.CLAUDE_CONFIG_DIR) || abs(process.env.HOME) + '/.claude';
   const own = (readJson(ROOT + '/.claude-plugin/plugin.json') || {}).version;
-  const inst = doc.recordedPlugin(P, ROOT.slice(0, at), cwd, {});
+  const inst = doc.recordedPlugin(P, cfg, cwd, {});
   if (typeof own !== 'string' || !own || !inst || !(doc.versionKey(own) < doc.versionKey(inst.version))) return '';
-  return 'base: this session loaded the claude.ai-synced copy ' + own + ' (' + ROOT + '); the marketplace install is ' + inst.version +
-    ' — re-sync the plugin in claude.ai or set "base@synced": false in enabledPlugins';
+  return kind === 'synced'
+    ? 'base: this session loaded the claude.ai-synced copy ' + own + ' (' + ROOT + '); the marketplace install is ' + inst.version +
+      ' — re-sync the plugin in claude.ai or set "base@synced": false in enabledPlugins'
+    : 'base: this session loaded the claude.ai account copy ' + own + ' that the Claude desktop app loads (' + ROOT + '); the marketplace install is ' +
+      inst.version + ' — re-upload the plugin in claude.ai or remove it there';
 }
 const surfaceless = () => (process.env.CLAUDE_CODE_ENTRYPOINT || '').startsWith('sdk') || process.env.CLAUDE_CODE_REMOTE === 'true';
 
@@ -262,6 +276,9 @@ const editSection = (d) => T_()['edit-delegation'].split('{model}').join(d.model
 /** A Domaine GitHub owner: the `meetdomaine` org or a `domaine-<person>` account. */
 const DOMAINE_OWNER = /^(?:meetdomaine|domaine-[\w.-]+)$/i;
 
+/** The extra owners `BASE_DOMAINE_OWNERS` counts as Domaine (client orgs): comma- or space-separated, lowercased. */
+const extraOwners = () => (process.env.BASE_DOMAINE_OWNERS || '').toLowerCase().split(/[\s,]+/).filter(Boolean);
+
 /** The owner part of a git remote URL (`https://host/<owner>/…`, `git@host:<owner>/…`), else ''. */
 function remoteOwner(url) {
   const m = /^(?:[a-z][\w+.-]*:\/\/[^/]+|(?:[^\s/:@]+@)?[^\s/:]+:)\/?([^/\s]+)\//i.exec((url || '').trim());
@@ -272,7 +289,8 @@ function remoteOwner(url) {
 function domaineRepo(cwd) {
   try {
     const url = require('child_process').execFileSync('git', ['-C', cwd, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
-    return DOMAINE_OWNER.test(remoteOwner(url));
+    const owner = remoteOwner(url);
+    return DOMAINE_OWNER.test(owner) || extraOwners().includes(owner.toLowerCase());
   } catch {
     return false;
   }
@@ -302,7 +320,7 @@ function startPart(part, cwd, sid) {
     : [process.env.BASE_LEAN !== '0' && 'lean-code', process.env.BASE_STE !== '0' && 'writing-style', edit && edit.model && 'edit-delegation', dogfoodOn() && 'dogfood'].filter(Boolean);
   const text = names.map((n) => (n === 'dogfood' ? dogfoodSection(cwd, sid) : n === 'edit-delegation' ? editSection(edit)
     : n === 'comment-discipline' ? commentSection(domaine)
-    : n === 'root' ? [section(n), syncedCopyLine(cwd)].filter(Boolean).join('\n') : section(n))).join('\n\n');
+    : n === 'root' ? [section(n), accountCopyLine(cwd)].filter(Boolean).join('\n') : section(n))).join('\n\n');
   return { sections: names, text, edit, domaine };
 }
 
@@ -434,7 +452,7 @@ function main(argv) {
   }
 }
 
-module.exports = { startPart, subagentText, domaineRepo, remoteOwner, stopReason, versionsLine, sessionPids, heldVersions, loadedVersion, startVersion, login, dogfoodOn, logDir, writeMarker, readStdin, editDecision };
+module.exports = { accountCopy, startPart, subagentText, domaineRepo, remoteOwner, stopReason, versionsLine, sessionPids, heldVersions, loadedVersion, startVersion, login, dogfoodOn, logDir, writeMarker, readStdin, editDecision };
 
 if (require.main === module) {
   try {

@@ -100,7 +100,10 @@ one at a time, and skip the team plugins you do not need:
 ### C. Desktop app and claude.ai
 
 - **Desktop app.** It reads the same `~/.claude` as the CLI. So way A in Terminal installs the
-  plugins for the desktop app too; restart the app afterwards. Way B works inside its Code tab.
+  plugins for the desktop app too; restart the app afterwards. Way B works inside its Code tab. It
+  also loads the plugins uploaded to your claude.ai account. Those copies do not follow marketplace
+  updates: remove them in claude.ai, or re-upload them on each release. base's SessionStart line
+  and its `copy:base` doctor row say when the desktop app runs an older uploaded base.
 - **claude.ai (web and cloud sessions).** You install nothing. The account owner enables the
   plugins in claude.ai, and they arrive in every session as synced plugins. Ask the owner.
 

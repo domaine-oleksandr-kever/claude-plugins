@@ -17,7 +17,8 @@
  *
  * Rows: node, platform (Windows only), manifest, hooks, scripts, slim, base-tmp, event-log,
  * copy:<name> (per Domaine plugin with both an install record and a claude.ai-synced copy: which one this
- * session loaded (the held cache dir, else the start line) and whether it is not the install or the synced one is older: WARN), cache (only when the plugin cache holds a Domaine version no install record names: WARN), delegate (the
+ * session loaded (the held cache dir, else the start line) and whether it is not the install or the synced one is older: WARN; base run from
+ * the claude.ai account copy the desktop app loads: its version against the install, older: WARN), cache (only when the plugin cache holds a Domaine version no install record names: WARN), delegate (the
  * edit-delegation model and why; SKIP when BASE_EDIT_MODEL=0), switches (only when a BASE_* switch holds a value outside its README domain: WARN),
  * zsh-glob (only when the login shell is zsh: WARN when no .zshenv/.zshrc under ZDOTDIR or home turns nomatch off). Every row is one
  * PASS / FAIL / SKIP / WARN line; the exit code is 1 if and only if a row FAILed. It reads
@@ -33,7 +34,7 @@ const { spawnSync } = require('child_process');
 const { baseTmpStats, parseTtl, SCRATCH_ROOT_REL, DEFAULT_TTL_HOURS } = require('./scratch-hygiene.cjs');
 const { parseTimeout, DEFAULT_TIMEOUT_S } = require('./shopify-validate.cjs');
 const { editDelegation, whyText, parseOverride } = require('./edit-delegation.cjs');
-const { sessionPids, heldVersions, loadedVersion, startVersion } = require('../hooks/conventions.cjs');
+const { accountCopy, sessionPids, heldVersions, loadedVersion, startVersion } = require('../hooks/conventions.cjs');
 
 const MIN_NODE_MAJOR = 18;
 // Plugin names the engine refuses to load a hooks module for (validate still passes).
@@ -434,14 +435,26 @@ const DOMAINE = ['slim', 'band', 'base', 'fe', 'be', 'qa', 'pm'];
  * session loaded (base: its own root; the others: the cache version dir this session's Claude Code holds, else their
  * start line in the session log, the hook's versions-line rule) and how the versions compare. A held copy other than the
  * install WARNs (the session started before the update: restart it); a synced copy older than the install WARNs, as a
- * session that loads it (the desktop app, a cloud session) runs the older build; any other pair PASSes.
+ * session that loads it (the desktop app, a cloud session) runs the older build; any other pair PASSes. base run from the
+ * claude.ai account copy the desktop app loads (`accountCopy` rpm) gets its copy:base row from that root and the install
+ * alone: WARN when the copy is older, else PASS.
  */
 function checkCopies(pluginRoot, claudeDir, projectDir, enabled, logDir) {
-  const ownRoot = /[\\/]plugins[\\/]synced[\\/]/.test(pluginRoot);
+  const kind = accountCopy(pluginRoot);
+  const ownRoot = kind === 'synced';
   const own = (readJson(path.join(pluginRoot, '.claude-plugin', 'plugin.json')) || {}).version;
   const pids = sessionPids(pluginRoot);
   for (const name of DOMAINE) {
     const inst = recordedPlugin(name, claudeDir, projectDir, enabled);
+    if (name === 'base' && kind === 'rpm') {
+      if (!inst || typeof own !== 'string' || !own) continue;
+      const head = 'this session loaded the claude.ai account copy ' + own + ' that the Claude desktop app loads (' + pluginRoot + '); install ' +
+        inst.key + ' ' + inst.version + (inst.installPath ? ' (' + inst.installPath + ')' : '');
+      if (versionKey(own) < versionKey(inst.version)) {
+        warn('copy:base', head + ': the account copy is older and does not follow marketplace updates — re-upload base ' + inst.version + ' in claude.ai or remove the plugin there');
+      } else pass('copy:base', head + (own === inst.version ? ': the same version' : ': the account copy is newer'));
+      continue;
+    }
     const sync = syncedPlugin(name, claudeDir, enabled);
     if (!inst || !sync) continue;
     const at = (p) => (p ? ' (' + p + ')' : '');

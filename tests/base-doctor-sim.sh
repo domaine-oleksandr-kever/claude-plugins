@@ -364,6 +364,18 @@ printf '{"enabledPlugins":{"slim@domaine":true,"base@domaine":true,"fe@domaine":
 run --root "$P" --home "$HY" --project "$PRJ" --log-dir "$LY"
 expect CD58-copy-synced-off 0 "PASS  copy:base  install base@domaine 0.9.1 (/c/base/0.9.1), synced base@synced 0.8.0 ($SY/base~g2); the synced copy is off (\"base@synced\": false)"
 run --root "$P" --home "$H" --project "$PRJ"; expect CD59-copy-none 0 "!copy:"
+# The claude.ai account copy the desktop app loads (local-agent-mode-sessions/<org>/<user>/rpm/plugin_<id>) is base's
+# own root, with no plugins/synced copy beside the install: its copy:base row compares that root with the install.
+HR="$TMP/hrpm"; RP="$HR/Library/Application Support/Claude/local-agent-mode-sessions/org-1/user-1/rpm/plugin_01abc"
+mkplugin "$RP"; sed -i.bak 's/0.9.1/0.8.0/' "$RP/.claude-plugin/plugin.json"
+mkhome "$HR" "$(installed "$SLIM_USER")"
+run --root "$RP" --home "$HR" --project "$PRJ"; expect CD59a-copy-rpm-no-record 0 "!copy:"
+mkhome "$HR" "$(installed "$SLIM_USER"',"base@domaine":[{"scope":"user","installPath":"/c/base/0.9.1","version":"0.9.1"}]')"
+run --root "$RP" --home "$HR" --project "$PRJ"
+expect CD59b-copy-rpm-older 0 "WARN  copy:base  this session loaded the claude.ai account copy 0.8.0 that the Claude desktop app loads ($RP); install base@domaine 0.9.1 (/c/base/0.9.1): the account copy is older and does not follow marketplace updates — re-upload base 0.9.1 in claude.ai or remove the plugin there"
+sed -i.bak 's/0.8.0/0.9.1/' "$RP/.claude-plugin/plugin.json"
+run --root "$RP" --home "$HR" --project "$PRJ"
+expect CD59c-copy-rpm-same 0 "PASS  copy:base  this session loaded the claude.ai account copy 0.9.1 that the Claude desktop app loads ($RP); install base@domaine 0.9.1 (/c/base/0.9.1): the same version" "!re-upload"
 
 # -------------------------------------------------------------------------------- delegate --
 # The edit-delegation model hooks/conventions.cjs announces, from the same function: the login record under --home

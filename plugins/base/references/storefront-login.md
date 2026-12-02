@@ -6,21 +6,22 @@
    output is the fill value as is; empty = an open storefront, nothing to fill. Not on file → ask the
    developer, or a memory note holds it. A dev and a UAT store of the same brand can have different
    passwords: take each store's own, never another store's.
-2. **Open** `https://<domain>/password`.
+2. **Open** `https://<domain>/password`; a preview theme's gate:
+   `https://<domain>/password?preview_theme_id=<id>&pb=0` (`pb=0` hides Shopify's preview bar, the
+   theme stays).
 3. **Field** — `form[action*="/password"] input[name=password]`, the storefront gate's input (the
    gate form posts to `/password`; a page can carry other password inputs). A page with several
    `/password` forms → the narrower `form:has(input[value=storefront_password]) input[name=password]`
    (not every theme's gate form carries that `form_type` field). Take its `ref` / `uid` from a
    snapshot; no ref because the field is hidden behind an "Enter using password" button → click
-   that button, then snapshot again. Still no ref (the button's `aria-expanded` stays `false`; seen
-   on a preview theme's gate in a background chrome-devtools tab, cause unknown) → no second click:
-   the preview cookie is already set in that context, so open a new one for the theme
-   (`<store alias>-<theme id>-2`, its name for every later tab), open `https://<domain>/password`
-   there without `preview_theme_id` first (the published theme's gate), log in (steps 4–6), then
-   open the full preview URL and read the served theme (`<base root>/references/browser-sessions.md`
-   rules 4–5). Only when
-   that fails too: an already logged-in context of the same store that no other theme under test
-   uses, with the same full URL and served-theme read.
+   that button, then snapshot again. Still no ref (the button's `aria-expanded` stays `false`) on a
+   preview theme → Shopify's preview bar (a fixed iframe `Shopify Preview Bar` at the viewport
+   bottom) covers the gate footer and took the click: no second click on the button; click the
+   bar's own "Hide bar" button by its uid (the page reloads at `?pb=0`), snapshot again, click the
+   toggle's uid, snapshot again for the field's uid. Only when that fails too: a new context
+   (`<store alias>-<theme id>-2`, its name for every later tab; the first holds the preview cookie), log in on the published
+   gate there (`https://<domain>/password`, no `preview_theme_id`), then open the full preview URL
+   and read the served theme (`<base root>/references/browser-sessions.md` rules 4–5).
 4. **Fill** — Playwright MCP: `browser_type` (or `browser_fill_form`) on that ref; chrome-devtools
    MCP: `fill` on that uid. Never write login code: no `browser_run_code_unsafe`,
    `browser_evaluate` or `evaluate_script` that fills or submits the gate (a `.fill`, a `.value =`,
@@ -57,8 +58,8 @@ it run.
 
 1. **When** — once after the page settles (`domcontentloaded`, past the login above) and before the
    first click on it.
-2. **Blocked click** — a click that fails with `intercepts pointer events` or a timeout is never
-   retried unchanged: probe its target and act on the answer. `covered` → `hide` the `layer` (else
+2. **Blocked click** — a click that fails with `intercepts pointer events` or a timeout, or reports
+   success but changes nothing (an `aria-expanded` that stays `false`), is never retried unchanged: probe its target and act on the answer. `covered` → `hide` the `layer` (else
    `by`), then click once more; `disabled` → never click it (a carousel at its end, a sold-out
    variant): change the state that enables it, or report it; `hidden` / `offscreen` → open its
    container or scroll it into view; `found: false` → snapshot again.
