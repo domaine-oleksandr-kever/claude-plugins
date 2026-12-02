@@ -269,8 +269,8 @@ async function readTaken($: $, probe: string, video: boolean): Promise<Outcome |
  * when the core finds it lands outside the zone, it goes to the mode's decider through writeProbe(); an
  * output already there that this session has not read is served as is while the core finds it newer
  * than the input (no Write to decide), else it is Read through the host and the Write tried once more;
- * an image copy this session's view wrote that the Write still refuses is removed by the core when older
- * than the input, and the Write tried on the empty path.
+ * an image copy (a video's first frame) this session's view wrote that the Write still refuses is removed by
+ * the core when older than the input, and the Write tried on the empty path.
  * An image takes the one-line Read, so its guards rule too. The one Yes/No question left is a Read
  * check's `ask` on a non-image, which the Read tool cannot open; it covers the write too.
  */
@@ -310,7 +310,7 @@ async function mediaRun($: $, path: string, a: Record<string, string>): Promise<
       if (reused.reason !== 'not-reused') return reused
       no = (await readTaken($, probe, VIDEO_EXT.has(ext))) ?? (await writeProbe($, probe))
       // The host keeps the read record of slim's own placeholder Write, and no image Read refreshes it.
-      if (no === 'unread' && IMAGE_EXT.has(ext) && (await placed($, probe, false))) {
+      if (no === 'unread' && (await placed($, probe, false))) {
         const d = await core($, 'path', { path, ...a, media: true, allowed_out: probe, drop_stale: true })
         if (d.reason === 'dropped') no = await writeProbe($, probe)
       }
@@ -318,13 +318,13 @@ async function mediaRun($: $, path: string, a: Record<string, string>): Promise<
     }
     if (no) return no
     const o = await core($, 'path', { path, ...a, media: true, allowed_out: probe })
-    if (o.decision === 'compressed' && IMAGE_EXT.has(ext)) await placed($, probe, true)
+    if (o.decision === 'compressed') await placed($, probe, true)
     return o
   }
   return core($, 'path', { path, ...a, media: true, allowed_out: probe })
 }
 
-/** Whether this session's view wrote the image copy at `probe` after its placeholder Write; `mark` records that it did. */
+/** Whether this session's view wrote the image copy or first frame at `probe` after its placeholder Write; `mark` records that it did. */
 async function placed($: $, probe: string, mark: boolean): Promise<boolean> {
   try {
     const ref = { plugin: 'slim', key: 'placed', id: textKey(`${await $.session.id()}\n${probe}`) } as const

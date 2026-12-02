@@ -128,8 +128,8 @@ const isSpillOrHost = (p) => { try { return spill.isSpillOrHostFile(p); } catch 
  * a media placeholder at `allowed_out` is removed first, whatever the reply; `reuse` writes no media
  * output: an earlier run's fresh one is `cached`, else the refusal `not-reused`; `scratch` = no host Write
  * ruled on `allowed_out`: it must land in inZone(), else the refusal `not-scratch`, nothing written;
- * `drop_stale` removes an image copy at `allowed_out` older than the input, answering the refusal `dropped`,
- * else `not-dropped`, nothing removed)
+ * `drop_stale` removes an image copy at `allowed_out` older than the input, or a video's first frame there in
+ * a folder slim marked, answering the refusal `dropped`, else `not-dropped`, nothing removed)
  * reply:   { v:1, decision: 'compressed'|'narrowed'|'passthrough'|'cached'|'refused', reason?, engine,
  *            figure, text, bytesIn, bytesOut, stages, narrowed?, out?, lines?, outFailed?, pointer?,
  *            original?, outputs?, frames? }
@@ -172,12 +172,15 @@ function view(input, opts) {
         const src = lstat(file);
         const name = path.basename(file, path.extname(file));
         const rel = mediaE.target({ kind: kind.kind, name, ext: path.extname(file).slice(1) }, {});
-        const own = kind.kind === 'image' && rel && path.join(path.dirname(file), rel) === allowedOut && allowedOut !== file;
+        // A video's first frame only in a folder slim marked; the backend clears the other frames itself.
+        const marked = kind.kind === 'video' ? !!(allowedOut && lstat(path.join(path.dirname(allowedOut), mediaD.FRAMES_MARK))) : kind.kind === 'image';
+        const own = marked && rel && path.join(path.dirname(file), rel) === allowedOut && allowedOut !== file;
         const stale = own && st && st.isFile() && src && st.mtimeMs <= src.mtimeMs;
+        const what = kind.kind === 'video' ? 'first frame' : 'copy';
         try { if (stale) fs.unlinkSync(allowedOut); } catch (_) { return refuse('not-dropped', `view: ${input.allowed_out} could not be removed`, { engine: 'media' }); }
         return stale
-          ? refuse('dropped', `view: removed the stale copy ${input.allowed_out}`, { engine: 'media' })
-          : refuse('not-dropped', `view: ${input.allowed_out} is not an image copy older than its input — kept`, { engine: 'media' });
+          ? refuse('dropped', `view: removed the stale ${what} ${input.allowed_out}`, { engine: 'media' })
+          : refuse('not-dropped', `view: ${input.allowed_out} is not a ${what} older than its input — kept`, { engine: 'media' });
       }
       const m = mediaD.normalize(file, { allowedOut, env: process.env, reuse: input.reuse === true });
       // Paths go back under the folder as given (a worktree's linked .claude/tasks), the physical one in a note.

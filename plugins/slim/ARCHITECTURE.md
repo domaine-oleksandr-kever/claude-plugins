@@ -138,7 +138,7 @@ non-zero exit, bad JSON) leaves the original result untouched and writes an erro
 | channel | gate | window if plain text | egress cap (output still over it → stub) |
 |---|---|---|---|
 | mcp | 4,096 | — | stub threshold 32,768 |
-| bash | 4,096; 8,192 linter output from a linter command, a listing from a listing command; 16,384 a log from a log command | a host-persisted output always (4,096 budget), else over SLIM_PLAIN_BYTES | host inline limit − 2,048, at most 32,768; an answer at or past the host limit (chars, stdout + stderr) → stub, or pass through |
+| bash | 4,096; 8,192 linter output from a linter command, a listing from a listing command; 16,384 a log from a log command | a host-persisted output always (4,096 budget; a diff: host inline limit − 2,048 − stderr), else over SLIM_PLAIN_BYTES | host inline limit − 2,048, at most 32,768; an answer at or past the host limit (chars, stdout + stderr) → stub, or pass through |
 | read | 32,768 | — | 65,536 |
 | read / bash / webfetch / mcp, xml engine | as the channel; Bash only after a fetch cmd, Read only `.xml` (never `.svg`) | — | as the channel |
 | webfetch | 16,384 | 12,288 | 32,768 |

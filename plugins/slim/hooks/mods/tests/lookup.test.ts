@@ -150,6 +150,9 @@ describe('L2 url', () => {
     const text = String((await $.tool.call({ tool: LOOKUP, url: URL, question: 'q?', agentId: 'agent-3' } as any)).result)
     expect(text).toBe(`${NO_WEBFETCH_HINT}\nlookup failed: ${reason}`)
     expect(text).not.toContain('use WebFetch(url, prompt)')
+    // SLIM_CURL=deny sends a curl back to lookup, so the hint never offers one.
+    expect(NO_WEBFETCH_HINT).not.toMatch(/curl/i)
+    expect(NO_WEBFETCH_HINT).toContain('call WebFetch(url, prompt) yourself (load it with ToolSearch first if it is deferred)')
     expect(urlFailureText('WebFetch failed: slim: $.tool.call: no tool named "WebFetch" in this session')).toContain(NO_WEBFETCH_HINT)
   })
 

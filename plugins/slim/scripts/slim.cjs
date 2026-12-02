@@ -583,9 +583,12 @@ function runChannel(input, base) {
     hostFile = host.file;
     text = host.text;
     bytesSeen = ch.bashSeen(ex.persisted, Number.isFinite(rec.persistedOutputSize) ? rec.persistedOutputSize : utf8(text));
-    opts.window = ch.WINDOW.bashPersisted;
+    // A diff is read for its hunks, so it gets all the room the host still shows inline; one that would
+    // fit that room whole keeps the small window, since a passthrough would leave the host's preview.
+    const diffRoom = sniff({ data: text }).reason === 'diff' ? opts.egress : 0;
+    opts.window = diffRoom > ch.WINDOW.bashPersisted && utf8(text) > diffRoom ? diffRoom : ch.WINDOW.bashPersisted;
     // The model saw only the host's 2 KB preview, so the window beats it whatever SLIM_PLAIN_BYTES says.
-    opts.plainBytes = ch.WINDOW.bashPersisted;
+    opts.plainBytes = opts.window;
   } else if (channel === 'read' && rec.file.truncatedByTokenCap) {
     const whole = spill.readLocal(ti.file_path || rec.file.filePath);
     if (!whole.file) return pass(whole.why, visible);
@@ -595,7 +598,7 @@ function runChannel(input, base) {
     bytesSeen = visible;
   }
   const bytesIn = utf8(text);
-  const s = slimChannelText(channel, text, opts);
+  let s = slimChannelText(channel, text, opts);
   if (s.pass) return pass(s.pass, bytesIn, { format: s.format });
 
   const egress = opts.egress;
@@ -604,8 +607,11 @@ function runChannel(input, base) {
   const original = hostFile ? { path: hostFile } : keep(spill.writeOriginal(text, s.ext));
   if (!original) return pass('spill-write-failure', bytesIn);
   if (!hostFile) spills.push(original.path);
-  const diffNote = s.diff && s.window && s.window.lines_hidden > 0 ? emit.diffNote(s.window, original.path) : null;
-  const extras = [note, diffNote, hint].filter(Boolean).map((l) => `\n\n${l}`).join('');
+  const build = (r) => {
+    const diffNote = r.diff && r.window && r.window.lines_hidden > 0 ? emit.diffNote(r.window, original.path) : null;
+    const extras = [note, diffNote, hint].filter(Boolean).map((l) => `\n\n${l}`).join('');
+    return emit.withStats((stats) => `${r.out}${extras}${emit.tail(stats, original.path)}`, 'compressed', bytesIn, utf8);
+  };
   const reason = hostFile ? 'mod-expand' : null;
 
   const persistedByHost = (value) => inline !== null && value.length + stderrChars >= inline;
@@ -620,7 +626,12 @@ function runChannel(input, base) {
     };
   };
   if (utf8(s.out) > egress) return capped();
-  const built = emit.withStats((stats) => `${s.out}${extras}${emit.tail(stats, original.path)}`, 'compressed', bytesIn, utf8);
+  let built = build(s);
+  // A diff just over the room windows to nearly its own size; the small window still beats the host's preview.
+  if (built.bytes >= bytesIn && hostFile && opts.window > ch.WINDOW.bashPersisted) {
+    const small = slimChannelText(channel, text, { ...opts, window: ch.WINDOW.bashPersisted, plainBytes: ch.WINDOW.bashPersisted });
+    if (!small.pass) { s = small; built = build(s); }
+  }
   if (built.bytes >= bytesIn) return pass('marker-overhead', bytesIn);
   // A persisted Bash output or a token-capped Read was never seen whole: passing it through shows less.
   const seenWhole = !hostFile && !(channel === 'read' && rec.file.truncatedByTokenCap);

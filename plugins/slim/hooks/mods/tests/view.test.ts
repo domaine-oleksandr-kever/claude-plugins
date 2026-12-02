@@ -599,6 +599,29 @@ describe('V5 media', () => {
     expect(w.records[0]).toMatchObject({ decision: 'refused', reason: 'out-taken' })
   })
 
+  const VIDEO_STALE = [
+    ['Write', '/repo/rec.frames/001.jpg', PLACEHOLDER], ['Read', '/repo/rec.frames/.slim-frames', 1],
+    ['Read', '/repo/rec.frames/001.jpg', 1], ['Write', '/repo/rec.frames/001.jpg', PLACEHOLDER],
+  ]
+
+  test('a video changed since this session\'s view made its frames, still refused after the Read: the core drops 001.jpg, the Write on the empty path, then the writing core', async ($, on) => {
+    const w = world(on, { write: 'ask', below: taken([undefined, UNREAD[1]!, UNREAD[1]!, undefined]), reply: dropThen })
+    await view($, { path: '/repo/rec.mov' })
+    const text = await view($, { path: '/repo/rec.mov' })
+    expect(trail(w).slice(1)).toEqual([...VIDEO_STALE, ['Write', '/repo/rec.frames/001.jpg', PLACEHOLDER]])
+    expect(w.views.map(v => [v.stdin.reuse, v.stdin.drop_stale])).toEqual([[undefined, undefined], [true, undefined], [undefined, true], [undefined, undefined]])
+    expect(w.views[2].stdin).toMatchObject({ path: '/repo/rec.mov', media: true, allowed_out: '/repo/rec.frames/001.jpg' })
+    expect(text).toBe(`${REPLY.figure}\n--- head ---\n${REPLY.text}`)
+    expect(w.asked).toEqual([])
+  })
+
+  test('a video\'s stale frames this session\'s view did not make: still refused, nothing dropped', async ($, on) => {
+    const w = world(on, { write: 'ask', below: taken([UNREAD[1]!, UNREAD[1]!]), reply: dropThen })
+    expect(await view($, { path: '/repo/rec.mov' })).toBe('view: the Write tool still refuses /repo/rec.frames/001.jpg after reading it')
+    expect(trail(w)).toEqual(VIDEO_STALE)
+    expect(w.views.map(v => v.stdin.drop_stale)).toEqual([undefined])
+  })
+
   test('a video whose Read and Write checks both ask: one question for both, no placeholder Write', async ($, on) => {
     const w = world(on, { read: 'ask', write: 'ask', answer: 'Yes' })
     await view($, { path: '/repo/rec.mov' })

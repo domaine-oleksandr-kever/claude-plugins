@@ -38,7 +38,7 @@ slim is a Claude Code hooks module (mods) and nothing else. Other hosts do not r
 runs as a classic hook. The hooks run wherever the plugin loads. The drawing (the ToolResult line,
 the ToolGroup suffix and the toast) shows in the terminal and the desktop app.
 
-Current release: **slim v0.17.8**.
+Current release: **slim v0.17.9**.
 
 ## Install
 
@@ -288,8 +288,9 @@ match its words (four characters or more, question words such as `what` or `page
 more than a quarter of the lines ignored), slim keeps a short head, the run of lines with the most
 matches (at most half the budget) and a tail in what is left, one marker per hidden stretch. A prompt
 with no match leaves the head-and-tail window as it was.
-The budgets are 4,096 B for a Bash output the host saved to a file, 8,192 B for Grep, and 12,288 B
-otherwise. slim never windows MCP results.
+The budgets are 4,096 B for a Bash output the host saved to a file (a diff there gets the room the
+host still shows inline: its limit less 2,048 B and the stderr, 27,952 B by default), 8,192 B for
+Grep, and 12,288 B otherwise. slim never windows MCP results.
 
 Without slim, the model would see a smaller view in three cases:
 
@@ -517,10 +518,11 @@ source into context:
   then leaves out the usual "use WebFetch, Read or Bash" advice.
   From a subagent slim makes the WebFetch call as that agent's own (`$.agent.call` with its id), so
   the subagent's WebFetch counts, deferred or not; from the main conversation it calls the session's.
-  Where the caller has no WebFetch (a main conversation whose tool pool leaves it out, a host that
-  ships a web-fetch agent instead), the failure opens with
-  `URL lookups need the WebFetch tool, which you do not have here — use WebSearch, a subagent that
-  has WebFetch, or Bash curl` and leaves out that advice too.
+  Where slim reaches no WebFetch (a main conversation whose tool pool leaves it out, even when the
+  model itself has it behind ToolSearch; a subagent without one), the failure opens with
+  `lookup cannot reach a WebFetch from here — call WebFetch(url, prompt) yourself (load it with
+  ToolSearch first if it is deferred); without WebFetch use WebSearch` and leaves out that advice too.
+  It names no curl, which `SLIM_CURL=deny` would refuse.
 - `path`: slim first reads one line through Read, so every PreToolUse hook rules on the path. The
   core then distills the file that Read actually opened, so it obeys a hook that rewrote the path. It
   asks a small model once.

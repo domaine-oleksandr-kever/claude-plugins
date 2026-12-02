@@ -367,4 +367,4 @@ function normalize(file, opts) {
   }
 }
 
-module.exports = { normalize, clearPlaceholder, backend, probe, headOf, NO_BACKEND, PLACEHOLDER };
+module.exports = { normalize, clearPlaceholder, backend, probe, headOf, NO_BACKEND, PLACEHOLDER, FRAMES_MARK };

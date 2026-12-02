@@ -705,6 +705,41 @@ const BASH = (stdout, extra = {}) => ({ stdout, stderr: '', interrupted: false, 
   check('Cb6-persisted-diff-note', ((dp.result || {}).stdout || '').includes(dpNote), ((dp.result || {}).stdout || '').slice(-500));
   check('Cb3-8k-diff-note', d8.result.stdout.includes(`diff lines hidden — the whole diff is ${handleOf(d8.result.stdout)}; Read it with offset/limit`), d8.result.stdout.slice(-400));
   check('Cb4-no-diff-note', !gs.includes('diff lines hidden'), gs.slice(-300));
+  // A saved diff past the host's inline limit (a review's `git diff main`): the window takes the room
+  // the host still shows inline, so every changed line arrives and the answer is not saved again.
+  const review = Array.from({ length: 12 }, (_, f) => [`diff --git a/src/ui/board_${f}.rs b/src/ui/board_${f}.rs`, `index 3a4b5c${f}..9f8e7d${f} 100644`,
+    `--- a/src/ui/board_${f}.rs`, `+++ b/src/ui/board_${f}.rs`, ...Array.from({ length: 4 }, (_, h) => [`@@ -${h * 40 + 10},12 +${h * 40 + 10},12 @@ impl Board${f} {`,
+      ...Array.from({ length: 4 }, (_, i) => `     let layout_${h}_${i} = self.platform.measure(&ctx, Rect::new(${i}, ${h}, width, height));`),
+      `-        self.island.ears(${h}).strip(StripMode::Legacy, &mut renderer);`, `+        self.island.ears(${h}).strip(StripMode::Compact { gap: ${f} }, &mut renderer);`,
+      ...Array.from({ length: 3 }, (_, i) => `     renderer.push_layer(Layer::named("board-${f}-${h}-${i}"), z_index + ${i});`),
+      `+    debug_assert!(self.island.is_valid(), "island ${f}/${h} invalid after strip");`]).flat()].join('\n')).join('\n');
+  const bigEnv = chEnv(T, 'bash', 'Bash', { command: 'git diff main' }, BASH(review.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b5.txt', review), persistedOutputSize: bytes(review) }));
+  const bd = call('Cb6-diff-review', T, bigEnv);
+  const bdOut = (bd.result || {}).stdout || '';
+  const bdl = windowOf(bdOut).split('\n');
+  const bigChanged = review.split('\n').filter((l) => /^[-+](?![-+]{2} )/.test(l));
+  check('Cb6-diff-review-room', review.length > 30000 && bd.decision === 'compressed' && bd.record.engine === 'text' && bytes(bodyOf(bdOut)) > 4096
+    && bytes(windowOf(bdOut)) <= 30000 - 2048 && bdOut.length < 30000, `${review.length} ${bd.decision} ${bytes(bodyOf(bdOut))} ${bdOut.length}`);
+  check('Cb6-diff-review-hunks', bigChanged.length === 144 && bigChanged.every((l) => bdl.includes(l)), `${bigChanged.filter((l) => bdl.includes(l)).length} of ${bigChanged.length}`);
+  check('Cb6-diff-review-note', bd.record.window.lines_hidden > 0 && bdOut.includes('diff lines hidden — the whole diff is'), JSON.stringify(bd.record.window));
+  // stderr shares the host's limit: the window shrinks with it.
+  const bdErr = call('Cb6-diff-review-stderr', T, { ...bigEnv, tool_response: { ...bigEnv.tool_response, stderr: 'w'.repeat(6000) } });
+  check('Cb6-diff-review-stderr', bdErr.decision === 'compressed' && bytes(windowOf(bdErr.result.stdout)) <= 30000 - 2048 - 6000 && bdErr.result.stdout.length + 6000 < 30000,
+    `${bdErr.decision} ${bytes(windowOf((bdErr.result || {}).stdout || ''))}`);
+  // A saved diff just over the room: a window of nearly its own size gains nothing, so the 4,096 B window answers.
+  const rl = review.split('\n');
+  for (const over of [0, 100, 250]) {
+    let k = 1;
+    while (bytes(rl.slice(0, k).join('\n')) <= 30000 - 2048 + over) k += 1;
+    const edge = rl.slice(0, k).join('\n');
+    const ed = call(`Cb6-diff-edge-${over}`, T, chEnv(T, 'bash', 'Bash', { command: 'git diff main' }, BASH(edge.slice(0, 2048), { persistedOutputPath: hostFile(T, `b7-${over}.txt`, edge), persistedOutputSize: bytes(edge) })));
+    check(`Cb6-diff-edge-${over}`, bytes(edge) > 30000 - 2048 && ed.decision === 'compressed' && ed.reason === 'mod-expand' && bytes(windowOf(ed.result.stdout)) <= 4096,
+      `${bytes(edge)} ${ed.decision} ${ed.reason} ${bytes(windowOf((ed.result || {}).stdout || ''))}`);
+  }
+  // Any other saved output keeps the 4,096 B window.
+  const plainBig = review.replace(/^(diff --git |--- a\/|\+\+\+ b\/|@@ )/gm, '# ');
+  const pb = call('Cb6-saved-plain', T, chEnv(T, 'bash', 'Bash', { command: 'cat notes.txt' }, BASH(plainBig.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b6.txt', plainBig), persistedOutputSize: bytes(plainBig) })));
+  check('Cb6-saved-plain-4096', pb.decision === 'compressed' && bytes(bodyOf(pb.result.stdout)) <= 4096, `${pb.decision} ${bytes(bodyOf((pb.result || {}).stdout || ''))}`);
   for (const cmd of ['cat src/http/page.html', 'cat docs/https-setup.html', 'cat ~/work/http-server/public/index.html']) {
     const x = call('Cb6-path-word', T, chEnv(T, 'bash', 'Bash', { command: cmd }, persistedPage));
     check(`Cb6-path-word-${cmd}`, x.record.engine !== 'html', `${x.decision} ${x.record.engine}`);
@@ -1869,6 +1904,30 @@ printf 'MAGICKIMG' > "$o$r"
   age('other.jpg', -60);
   const d4 = viewMedia({ path: again, allowed_out: at('other.jpg'), drop_stale: true }, ruBin);
   eq('Cv17-drop-not-its-copy-kept', [d4.reason, existsSync(at('other.jpg'))], ['not-dropped', true]);
+  // A video's frames from an earlier view, the video changed since: only 001.jpg goes, in a folder slim
+  // marked; the marker, the other frames and the folder stay for the backend's own clearing.
+  const vid = input('redo.mp4', MP4);
+  const v0 = phView(vid, 'redo.frames/001.jpg', phBin);
+  const frames = readdirSync(at('redo.frames')).filter((n) => /^\d{3}\.jpg$/.test(n));
+  const vage = (secs) => { const t = statSync(vid).mtimeMs / 1000 + secs; for (const n of frames) utimesSync(at(`redo.frames/${n}`), t, t); };
+  vage(60);
+  const vd1 = viewMedia({ path: vid, allowed_out: at('redo.frames/001.jpg'), drop_stale: true }, ruBin);
+  eq('Cv17-drop-video-fresh-kept', [v0.decision, frames.length > 1, vd1.reason, existsSync(at('redo.frames/001.jpg'))], ['compressed', true, 'not-dropped', true]);
+  vage(-60);
+  const vd2 = viewMedia({ path: vid, allowed_out: at('redo.frames/001.jpg'), drop_stale: true }, ruBin);
+  eq('Cv17-drop-video-stale-first-frame', [vd2.reason, existsSync(at('redo.frames/001.jpg')), existsSync(at('redo.frames/.slim-frames')), frames.slice(1).every((n) => existsSync(at(`redo.frames/${n}`)))],
+    ['dropped', false, true, true]);
+  // The Write's placeholder on the empty path, then the backend: new frames in the same folder.
+  const vRedo = phView(vid, 'redo.frames/001.jpg', phBin);
+  eq('Cv17-drop-video-rewritten', [vRedo.decision, readFileSync(at('redo.frames/001.jpg'), 'utf8')], ['compressed', 'FRAME']);
+  mkdirSync(at('mine.frames'));
+  writeFileSync(at('mine.frames/001.jpg'), 'MINE');
+  const mine = input('mine.mp4', MP4);
+  utimesSync(at('mine.frames/001.jpg'), statSync(mine).mtimeMs / 1000 - 60, statSync(mine).mtimeMs / 1000 - 60);
+  const vd3 = viewMedia({ path: mine, allowed_out: at('mine.frames/001.jpg'), drop_stale: true }, ruBin);
+  eq('Cv17-drop-video-unmarked-kept', [vd3.reason, readFileSync(at('mine.frames/001.jpg'), 'utf8')], ['not-dropped', 'MINE']);
+  const vd4 = viewMedia({ path: mine, drop_stale: true }, ruBin);
+  eq('Cv17-drop-video-no-allowed-out', [vd4.decision, vd4.reason], ['refused', 'not-dropped']);
 
   // scratch: no host Write ruled on the copy, so the core writes it only inside .claude/tasks/<id>/ of the root or cwd.
   const att = path.join(tasks, 'tmp', 'attachments');

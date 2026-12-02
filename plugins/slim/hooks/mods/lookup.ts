@@ -124,7 +124,7 @@ export const NO_VERDICT_HINT = 'URL lookups need a WebFetch verdict here — use
 
 /** Replaces the fallback advice of a URL failure whose reason is the host saying the caller has no WebFetch tool. */
 export const NO_WEBFETCH_HINT =
-  'URL lookups need the WebFetch tool, which you do not have here — use WebSearch, a subagent that has WebFetch, or Bash curl'
+  'lookup cannot reach a WebFetch from here — call WebFetch(url, prompt) yourself (load it with ToolSearch first if it is deferred); without WebFetch use WebSearch'
 
 /** A URL failure's text: a hint in place of the fallback advice when the reason is one the advice cannot help. */
 export function urlFailureText(reason: string): string {
