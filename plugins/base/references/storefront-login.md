@@ -12,7 +12,15 @@
    `/password` forms → the narrower `form:has(input[value=storefront_password]) input[name=password]`
    (not every theme's gate form carries that `form_type` field). Take its `ref` / `uid` from a
    snapshot; no ref because the field is hidden behind an "Enter using password" button → click
-   that button, then snapshot again.
+   that button, then snapshot again. Still no ref (the button's `aria-expanded` stays `false`; seen
+   on a preview theme's gate in a background chrome-devtools tab, cause unknown) → no second click:
+   the preview cookie is already set in that context, so open a new one for the theme
+   (`<store alias>-<theme id>-2`, its name for every later tab), open `https://<domain>/password`
+   there without `preview_theme_id` first (the published theme's gate), log in (steps 4–6), then
+   open the full preview URL and read the served theme (`<base root>/references/browser-sessions.md`
+   rules 4–5). Only when
+   that fails too: an already logged-in context of the same store that no other theme under test
+   uses, with the same full URL and served-theme read.
 4. **Fill** — Playwright MCP: `browser_type` (or `browser_fill_form`) on that ref; chrome-devtools
    MCP: `fill` on that uid. Never write login code: no `browser_run_code_unsafe`,
    `browser_evaluate` or `evaluate_script` that fills or submits the gate (a `.fill`, a `.value =`,

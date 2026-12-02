@@ -20,6 +20,10 @@ const line = (session: string, kind: string, text: string, version = '0.1.0') =>
 const bash = ($: any, command: string) => $.tool.call({ tool: 'Bash', command })
 /** The base.jsonl writes alone: progress.ts mirrors autosave-state.json beside it. */
 const jsonl = (calls: { writes: { path: string; text: string }[] }) => calls.writes.filter(x => x.path.endsWith('/base.jsonl'))
+/** The core markers of a Domaine repo for these sessions: the attribution guard denies only there. */
+const domaine = (w: any, ...sids: string[]) => {
+  for (const sid of sids.length ? sids : ['s1']) w.files[`${LOG}/${sid}/conventions.base.json`] = { text: '{"part":"core","domaine":true}\n', mtimeMs: 0 }
+}
 
 describe('base.jsonl', () => {
   t('the start line is the first line: ts, plugin literal, manifest version, session, agent main', async ($, on) => {
@@ -31,6 +35,7 @@ describe('base.jsonl', () => {
 
   t('every line base publishes follows, oldest first, the whole file rewritten each time', async ($, on) => {
     const { w, calls } = world(on, { env: { HOME }, tools: NO_SLIM, run: () => ran(2, '', 'no bypass') })
+    domaine(w)
     await start($)
     await submit($, 'hello')
     await bash($, ATTRIBUTION)
@@ -62,6 +67,7 @@ describe('base.jsonl', () => {
 
   t('a /clear (a new id, no session.start) opens its own file with a start line first', async ($, on) => {
     const { w } = world(on, { env: { HOME } })
+    domaine(w, 's2')
     await start($)
     w.sid = 's2'
     await bash($, ATTRIBUTION)
@@ -74,6 +80,7 @@ describe('base.jsonl', () => {
 
   t("a reload goes on from this session's lines on disk; another session's lines go", async ($, on) => {
     const { w } = world(on, { env: { HOME } })
+    domaine(w)
     w.files[FILE] = { text: `${line('s0', 'guard', 'old')}\n${line('s1', 'start', 'base 0.1.0')}\n${line('s1', 'workspace', 'ABC-1')}\n`, mtimeMs: NOW }
     await bash($, ATTRIBUTION)
     expect(parse(w.files[FILE]?.text).map(l => [l.session, l.kind, l.text])).toEqual([
@@ -85,6 +92,7 @@ describe('base.jsonl', () => {
 
   t('a file of another session starts over', async ($, on) => {
     const { w } = world(on, { env: { HOME } })
+    domaine(w)
     w.files[FILE] = { text: `${line('s0', 'start', 'base 0.0.9')}\n`, mtimeMs: NOW }
     await bash($, ATTRIBUTION)
     expect(parse(w.files[FILE]?.text).map(l => [l.session, l.kind])).toEqual([
@@ -122,6 +130,7 @@ describe('base.jsonl', () => {
 
   t('two events in flight together, no start first: both lines reach the file', async ($, on) => {
     const { w } = world(on, { env: { HOME }, run: () => ran(2, '', 'no bypass') })
+    domaine(w)
     const [a, b] = await Promise.all([bash($, ATTRIBUTION), bash($, BYPASS)])
     expect(a.deny && b.deny).toBeTruthy()
     const lines = parse(w.files[FILE]?.text)
@@ -131,6 +140,7 @@ describe('base.jsonl', () => {
 
   t('a failing write never reaches the hook: one toast per session', async ($, on) => {
     const { w, calls } = world(on, { env: { HOME }, writeFails: 'EACCES: permission denied' })
+    domaine(w, 's1', 's2')
     await start($)
     const r = await bash($, ATTRIBUTION)
     expect(r.deny).toBeTruthy()

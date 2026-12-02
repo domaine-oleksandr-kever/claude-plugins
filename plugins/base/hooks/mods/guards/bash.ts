@@ -1,10 +1,11 @@
-// The two Bash guards in one tool.call hook: no AI attribution in a commit message (pure, in this
-// module) and no git-hooks bypass (delegated to hooks/no-verify-bypass.sh, whose heuristics
+// The two Bash guards in one tool.call hook: no AI attribution in a commit message of a Domaine repo
+// (the matcher pure, in attribution.ts; the repo decision conventions.cjs's, read off its core marker)
+// and no git-hooks bypass (delegated to hooks/no-verify-bypass.sh, whose heuristics
 // tests/no-verify-bypass-matrix.sh pins row by row). Each deny writes one `guard` event.
 import { atom, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { BaseEvent } from '../../../types'
-import { logLine, pushEvent } from '../events.ts'
+import { logLine, markerPaths, pushEvent } from '../events.ts'
 import type { Disk } from '../events.ts'
 import { buildHookRun } from '../node-hook.ts'
 import { ATTRIBUTION_DENY, carriesAttribution } from './attribution.ts'
@@ -40,6 +41,21 @@ async function logGuard($: $, text: string): Promise<void> {
   } catch {}
 }
 
+/** The Domaine-repo decision conventions.cjs recorded in this session's core marker; no marker reads as not one. */
+async function domaineRepo($: $): Promise<boolean> {
+  const sid = String(await $.session.id())
+  for (const file of markerPaths(await $.env.get('HOME'), await $.env.get('DOMAINE_LOG_DIR'), await $.env.get('TMPDIR'), sid)) {
+    const text = await $.fs.read(file).catch(() => null)
+    if (text === null) continue
+    try {
+      return (JSON.parse(text) as { domaine?: unknown }).domaine === true
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
 /** The script's deny reason (exit 2, its stderr), else null; a spawn that fails or times out lets the call run. */
 async function noVerifyDeny($: $, command: string): Promise<string | null> {
   if (!GIT_WORD.test(command)) return null
@@ -60,7 +76,7 @@ export function registerBashGuards(on: On): void {
   // A matcher apart from the workspace's `{ tool: 'Bash' }` hook.
   on('tool.call', { tool: /^Bash$/ }, async ($, e, next) => {
     if (e.tool !== 'Bash' || (await $.env.get('BASE_GUARD')) === '0') return next(e)
-    if (carriesAttribution(e.command)) {
+    if (carriesAttribution(e.command) && (await domaineRepo($).catch(() => false))) {
       await logGuard($, 'Bash: a commit message with AI attribution')
       return { deny: ATTRIBUTION_DENY }
     }

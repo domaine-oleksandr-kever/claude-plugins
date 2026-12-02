@@ -19,6 +19,8 @@
 #      built-in its role leaves out; under any other server name the MCP guard
 #      (hooks/mods/guards/mcp.ts) refuses the writes and the servers out of the agent's scope;
 #  k2. that guard holds both write lists (JIRA_WRITES, NOTION_WRITES), which rule k reads from it;
+#   p. every agent reaches base's dogfood tool mcp__base__plugin_defect (a tools allowlist names it), so
+#      a subagent can report a plugin defect;
 #   j. each reader (jira-, doc-, figma-reader) names the files a real slim handle points at, the
 #      list base's shared untrusted-content section leaves out;
 #   m. figma-reader stops calling the Figma MCP after its per-seat tool call limit and writes the
@@ -259,6 +261,7 @@ for (const [a, rule] of Object.entries(DENY)) {
   }
   for (const t of BUILTIN[a]) if (reachable(fm, t)) bad('k', `agents/${a}.md`, `${a} ${t}`);
 }
+for (const a of agents) if (!reachable(frontmatter(a), 'mcp__base__plugin_defect')) bad('p', `agents/${a}.md`, `${a} mcp__base__plugin_defect`);
 for (const a of ['jira-reader', 'doc-reader', 'figma-reader']) {
   if (!agents.has(a)) continue;
   const body = text(path.join(dir, 'agents', `${a}.md`));
@@ -368,6 +371,7 @@ want k "jira-reader Skill";              want k "jira-reader WebFetch";  dont k 
 dont k2 JIRA_WRITES;                     dont k2 NOTION_WRITES
 want j "jira-reader slim-mcp-*";     dont j "jira-writer slim-mcp-*"
 want m "tool call limit";               want m "variable names unavailable"
+want p "doc-reader mcp__base__plugin_defect"; dont p "reader mcp__base__plugin_defect"; dont p "figma-reader mcp__base__plugin_defect"
 want t /kit:no-such-skill;               dont t /kit:ship
 want t kit:no-agent;                     dont t kit:scout;        dont t kit:ship
 want t "<kit root>/references/no-such.md"; dont t "<kit root>/references/present.md"

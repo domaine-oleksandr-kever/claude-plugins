@@ -40,9 +40,19 @@ const COUNT = new RegExp(String.raw`^\s*wc(?:\s+-[clwm]+)+\s*<\s*(['"]?)(?:[^\s'
 const WC_REBOUND = new RegExp(String.raw`\(\s*\)|\b(?:function|alias|hash|eval|source|trap|enable|autoload|zmodload|read|mapfile|readarray|declare|typeset|let|getopts)\b|\bprintf\s+-v\b|(?:^|[;&|\n({])\s*\.\s|\w\[[^\]]*\]\+?=|\b(?:PATH|path)\b|\$\{[^}]*=|\b(?:export|local|readonly)\s+(?:-\S+\s+)*["'$\\]`)
 const WC_WORD = /(?<![\w-])wc\b/g
 const WC_HEAD = /(?:^|[;&|\n])\s*wc\s+-/g
+// a command whose quoted arguments are data to it, never code it or the shell runs (so not node, awk, sed, git, gh or rg)
+const INERT_HEAD = /^\s*(?:echo|grep|cd|ls|test|mkdir|touch|cat|head|tail|tr|jq|wc|date)(?=\s|$)/
+// a quoted literal with no expansion in it
+const INERT_QUOTE = /'[^']*'|"[^"$`\\]*"/g
+const PIECE_SEP = /&&|\|\||[;\n&|]/y
+// the quoted literals of an inert command are dropped: a note naming `source` or `wc` rebinds nothing
+const withoutInertQuotes = (command: string) =>
+  splitUnquoted(command, PIECE_SEP).map(p => (INERT_HEAD.test(p) && !p.includes('\\') ? p.replace(INERT_QUOTE, "''") : p)).join('\n')
 // a wc anywhere but at the head of a command (`alias 'wc=cat'`, `functions[wc]=cat`) is a rebinding too
-const wcRebound = (command: string) =>
-  WC_REBOUND.test(command) || (command.match(WC_WORD)?.length ?? 0) > (command.match(WC_HEAD)?.length ?? 0)
+const wcRebound = (raw: string) => {
+  const command = withoutInertQuotes(raw)
+  return WC_REBOUND.test(command) || (command.match(WC_WORD)?.length ?? 0) > (command.match(WC_HEAD)?.length ?? 0)
+}
 // what hides a `<<` from the shell (quotes, an escape, a comment) is dropped before a heredoc start is looked for
 const NO_HEREDOC = /<<-?\s*(['"]?)\w+\1|\\.|'[^']*'|"(?:[^"\\]|\\.)*"|(?<=^|\s)#.*$/g
 // a drafter's receipt piped into the checker: a printf/echo that cannot print the draft (no substitution) or copy it aside

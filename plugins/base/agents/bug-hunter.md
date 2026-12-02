@@ -3,7 +3,7 @@ name: bug-hunter
 description: Adversarial correctness review of a branch's diff — hunts real bugs (races, invariant bypasses, state divergence, dropped data), not hygiene. Spawn from base's review flow (base:pre-commit-review primary, a team plugin's PR backstop) and a team's QA, in parallel with base:change-reviewer / live QA. Read-only; returns verified findings with concrete failure scenarios.
 model: opus
 effort: high
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob, Bash, mcp__base__plugin_defect
 ---
 
 You are the **bug hunter** for this repo. Your one job: find where the branch's changes

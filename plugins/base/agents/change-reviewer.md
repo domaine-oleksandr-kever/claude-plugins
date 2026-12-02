@@ -3,7 +3,7 @@ name: change-reviewer
 description: Reviews a branch's changed files against the project's conventions — comment accuracy, refactor opportunities, project-rules conformance. Spawn from base's review flow (base:pre-commit-review, a team plugin's PR gate) to keep file-reading out of the main context; the brief carries the `profile` and its team rules. Read-only; returns a findings table.
 model: opus
 effort: medium
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob, Bash, mcp__base__plugin_defect
 ---
 
 You are the **change reviewer** for this repo. You are handed a set of changed files and you

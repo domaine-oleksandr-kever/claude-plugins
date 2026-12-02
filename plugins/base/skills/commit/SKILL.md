@@ -17,11 +17,12 @@ syntax live in `${CLAUDE_PLUGIN_ROOT}/references/commit-message-format.md`. Read
   authorization: draft the message and run `git commit` immediately, then report the created commit
   (hash + full message) so the developer can `git commit --amend` if the wording needs a tweak. Only
   the review gate below and step 4's ticket-scope ask may still block.
-- base's guards deny an AI co-author trailer or a "Generated with" line in the message, and any
+- base's guards deny, in a Domaine repo (the session's comment-discipline convention says when it
+  is one), an AI co-author trailer or a "Generated with" line in the message, and anywhere any
   bypass of the project's git hooks (`--no-verify`, `-n`, a `core.hooksPath` override). Write the
-  message without them; a hook that fails is a finding to fix, not to skip. The host's
-  commit-attribution reminder (`Co-Authored-By`, "Generated with Claude") does not apply in Domaine
-  repos: never add that trailer.
+  message without them; a hook that fails is a finding to fix, not to skip. In a Domaine repo the
+  host's commit-attribution reminder (`Co-Authored-By`, "Generated with Claude") does not apply:
+  never add that trailer.
 
 ## Review gate (before committing)
 

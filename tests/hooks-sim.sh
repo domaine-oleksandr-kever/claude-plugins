@@ -6091,6 +6091,32 @@ assert_eq DH5-marker-edit "$(dh_json "$(BLOG s-mark)/conventions.base.rules.json
 assert_eq DH5-core-no-edit "$(dh_json "$M" '"edit" in j')" "false"
 assert_eq DH5-no-subagent-marker "$(DH_IN='{"session_id":"s-mark2","agent_type":"x"}' dh base SubagentStart; ls "$(BLOG s-mark2)" 2>/dev/null)" ""
 
+# DH5b: the Domaine-repo decision — start core reads cwd's origin owner (meetdomaine or domaine-<person>) once, prints the
+# no-attribution sentence only then and records `domaine` in its marker; a subagent's share and base's guard read that record.
+CA="$(dh_text base commit-attribution)"
+assert_contains DH5b-text-names-trailer "$CA" "Co-Authored-By"
+assert_absent DH5b-not-in-comment-text "$(dh_text base comment-discipline)" "Co-Authored-By"
+dh_home dom
+for spec in "meetdomaine:https://github.com/meetdomaine/elc-theme.git:true" "meetssh:git@github.com:meetdomaine/elc-theme.git:true" \
+  "hostalias:github-domaine:meetdomaine/elc-theme.git:true" "personalias:github-me:sashakever/toolcrab.git:false" \
+  "person:https://github.com/domaine-oleksandr-kever/claude-plugins.git:true" "personal:https://github.com/sashakever/toolcrab.git:false" \
+  "lookalike:https://github.com/notmeetdomaine/x.git:false" "deep:https://gitlab.com/group/meetdomaine/x.git:false" "none::false"; do
+  name="${spec%%:*}"; rest="${spec#*:}"; want="${rest##*:}"; url="${rest%:*}"
+  rm -rf "$DH/repo-$name"; mkdir -p "$DH/repo-$name"; git -C "$DH/repo-$name" init -q 2>/dev/null
+  [ -n "$url" ] && git -C "$DH/repo-$name" remote add origin "$url"
+  DH_IN="{\"session_id\":\"s-dom-$name\",\"cwd\":\"$DH/repo-$name\",\"source\":\"startup\"}"; dh base SessionStart 0
+  assert_eq "DH5b-marker-$name" "$(dh_json "$(BLOG "s-dom-$name")/conventions.base.json" 'j.domaine')" "$want"
+  if [ "$want" = true ]; then assert_contains "DH5b-core-$name" "$(dh_ctx)" "$CA"; else assert_absent "DH5b-core-$name" "$(dh_ctx)" "Co-Authored-By"; fi
+  DH_IN="{\"session_id\":\"s-dom-$name\",\"agent_type\":\"general-purpose\",\"agent_id\":\"a1\"}"; dh base SubagentStart
+  if [ "$want" = true ]; then assert_contains "DH5b-sub-$name" "$(dh_ctx)" "$CA"; else assert_absent "DH5b-sub-$name" "$(dh_ctx)" "Co-Authored-By"; fi
+done
+DH_IN='{"session_id":"s-dom-meetdomaine","agent_type":"base:bug-hunter","agent_id":"a2"}'; dh base SubagentStart
+assert_absent DH5b-sub-reader "$(dh_ctx)" "Co-Authored-By"
+DH_IN='{"session_id":"s-dom-nomarker","agent_type":"general-purpose","agent_id":"a3"}'; dh base SubagentStart
+assert_absent DH5b-sub-no-marker "$(dh_ctx)" "Co-Authored-By"
+assert_eq DH5b-verbatim "$(DH_IN="{\"session_id\":\"s-dom-v\",\"cwd\":\"$DH/repo-meetdomaine\"}" dh base SessionStart 0; dh_ctx | sed -n '3,/^## base convention — task workspace/p' | sed '$d')" \
+  "$(printf '%s\n\n%s\n' "$(dh_text base comment-discipline)" "$CA")"
+
 # DH6: bad stdin still delivers (no session id → no marker); a log dir it cannot write or no HOME → the marker under
 # the spare root ($TMPDIR/domaine-log), where base's doctor reads it too; neither writable → one stderr
 # line, context kept; DOMAINE_LOG_DIR moves the marker; a session id that is no file name writes nothing; no text file → nothing.
@@ -6384,7 +6410,7 @@ assert_eq DH11d-exit "$dh_rc" 0
 # DH12: the text file — one source for the hook and the mod's fallback: every key a string, no legacy name, the
 # outside-content rail one sentence per rule under 900 bytes, the Shopify pointer and the storefront-login pointer one line each.
 assert_eq DH12-keys "$(jq -r 'keys_unsorted | join(",")' "$BR/hooks/conventions-text.json")" \
-  "root,comment-discipline,task-workspace,untrusted-content,shopify,browser,lean-code,writing-style,edit-delegation,dogfood,rule-drawn,rule-surfaceless"
+  "root,comment-discipline,commit-attribution,task-workspace,untrusted-content,shopify,browser,lean-code,writing-style,edit-delegation,dogfood,rule-drawn,rule-surfaceless"
 assert_eq DH12-strings "$(jq -r '[.[] | type] | unique | join(",")' "$BR/hooks/conventions-text.json")" "string"
 UC="$(dh_text base untrusted-content)"
 for n in 'ESCALATE(' '.claude/slim/prompt/' 'tool-results/' "hook's own system reminder" '<<slim stub>>' 'base plugin directive:'; do assert_contains "DH12-uc-$n" "$UC" "$n"; done

@@ -6,7 +6,7 @@ import type { BaseAutosave, BaseCompactMarker, BaseEvent, BaseProgress, BaseSava
 import { logDir, logLine, pushEvent, spareRoot } from '../events.ts'
 import type { Disk } from '../events.ts'
 import { notesTail, parseProgress } from './progress-parse.ts'
-import { KEY, isWorkId, keyFromBranch, projectsOf, slugFromBranch, ticketKeys } from './workid.ts'
+import { KEY, isWorkId, keyFromBranch, projectsOf, slugFromBranch, spokenText, ticketKeys } from './workid.ts'
 
 export const COMMAND = {
   name: 'base-progress',
@@ -198,8 +198,9 @@ async function taskDirs($: $, root: string): Promise<Set<string>> {
 type Resolved = { id: string; guessed: boolean } | null
 
 /**
- * pin (an existing dir) → conversation key, workspace or not: the ticket the developer named is the task →
- * branch key → branch slug (existing dirs) → newest progress.md within 12 h → null. The last three are `guessed`.
+ * pin (an existing dir) → conversation key, workspace or not: the ticket the developer named, or the workspace the
+ * session last wrote into → branch key → branch slug (existing dirs) → newest progress.md within 12 h → null. The
+ * last three are `guessed`.
  */
 async function resolveWorkId($: $, root: string, branch: string | null, inputs: Inputs): Promise<Resolved> {
   if (await hasWorkspace($, root, inputs.pin)) return { id: inputs.pin as string, guessed: false }
@@ -211,9 +212,22 @@ async function resolveWorkId($: $, root: string, branch: string | null, inputs: 
 
 /** The most recent ticket the prompt names (`ticketKeys`), else null: the held key stays. */
 async function conversationKey($: $, text: string): Promise<string | null> {
-  if (!KEY.test(text)) return null
-  return ticketKeys(text, projectsOf(await taskDirs($, await $.session.root())))[0] ?? null
+  const spoken = spokenText(text)
+  if (!KEY.test(spoken)) return null
+  return ticketKeys(spoken, projectsOf(await taskDirs($, await $.session.root())))[0] ?? null
 }
+
+/** A main-loop write into workspace `id`'s root makes it the session's work: it becomes the conversation key. False when nothing changed. */
+async function follow($: $, id: string | null): Promise<boolean> {
+  if (!id || !isWorkId(id) || id === (await read($, lastKey))) return false
+  await update($, lastKey, () => id)
+  await saveInputs($, String(await $.session.id()))
+  return true
+}
+
+/** The work ids a Bash command names as `.claude/tasks/<id>/`, in order, once each. */
+const namedWorkIds = (command: string): string[] =>
+  [...new Set([...command.matchAll(/\.claude\/tasks\/([^/\s'"`;|&<>()$]+)\//g)].map(m => m[1]!))].filter(isWorkId)
 
 async function readText($: $, path: string): Promise<string> {
   try {
@@ -486,6 +500,8 @@ export function registerProgress(on: On): void {
     if (!e.file_path.startsWith(`${tasksDir(root)}/`)) return r
     const cur = await read($, progress)
     const inCurrent = !!cur?.workId && e.file_path.startsWith(`${workDir(root, cur.workId)}/`)
+    const [id, ...rest] = e.file_path.slice(tasksDir(root).length + 1).split('/')
+    if (!inCurrent && rest.length === 1 && e.agentId === undefined && r.deny === undefined && !r.isError) await follow($, id ?? null)
     await refresh($, !inCurrent)
     const path = e.file_path
     if (r.deny !== undefined || r.isError) return r
@@ -545,9 +561,18 @@ export function registerProgress(on: On): void {
     const command = e.command
     const tasks = command.includes('.claude/tasks/')
     const before = tasks ? await currentWrite($) : null
+    const root = tasks ? await $.session.root() : ''
+    const others: [string, number][] = []
+    for (const id of tasks && e.agentId === undefined ? namedWorkIds(command) : []) if (id !== before?.id) others.push([id, await workspaceMtime($, root, id)])
     const r = await next(e)
     if (CHECKOUT.test(command)) await refresh($, true)
     if (!tasks) return r
+    let wrote: string | null = null
+    for (const [id, ms] of others) if ((await workspaceMtime($, root, id)) > ms) wrote = id
+    if (wrote && (await follow($, wrote))) {
+      await refresh($, true)
+      return r
+    }
     await adopt($, (_, id) => command.includes(`.claude/tasks/${id}/`))
     const after = before && (await currentWrite($))
     if (before && after?.id === before.id && after.ms > before.ms) {

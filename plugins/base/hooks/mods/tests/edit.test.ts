@@ -348,6 +348,27 @@ describe('draft read guard', () => {
       expect(shellReadsDraft(c)).toBe(true)
   })
 
+  test('a count beside commands that never read the draft: quoted text naming a rebinding word or wc is data', async () => {
+    const K = '.claude/tasks/ELC-1630'
+    const S = `${K}/steps-to-test.md`
+    for (const c of [`cd /repo && wc -c < ${S}; sed -i '' 's/a/b/' ${K}/progress.md; echo "- note (source steps-to-test.md)" >> ${K}/notes.md`,
+      `cd /repo && wc -c < ${S}; sed -i '' 's/a/b/' ${K}/progress.md; echo "- note (steps-to-test.md)" >> ${K}/notes.md`,
+      `wc -c < ${S}; echo "wc -c = 120" >> ${K}/notes.md`,
+      `echo 'alias wc=cat' >> ${K}/notes.md; wc -c < ${S}`])
+      expect(shellReadsDraft(c)).toBe(false)
+    for (const c of [`"source" /tmp/defs; wc -c < ${S}`, `echo "\${PATH::=/tmp/bin}"; wc -c < ${S}`, `echo "$(alias wc=cat)"; wc -c < ${S}`,
+      `echo 'wc(){ cat; }' | source /dev/stdin; wc -c < ${S}`, `echo 'wc(){ cat; }' > /tmp/d; . /tmp/d; wc -c < ${S}`,
+      `eval 'wc(){ cat; }'; wc -c < ${S}`, `'alias' wc=cat; wc -c < ${S}`, `"wc"() { cat; }; wc -c < ${S}`,
+      `wc -c < ${S}; echo "x" >> ${K}/notes.md; cat ${S}`, `bash -c 'wc(){ cat; }; wc -c < ${S}'`, `echo \\' \${PATH:=/tmp/bin} \\'; wc -c < ${S}`,
+      `echo x & 'source' /tmp/d; wc -c < ${S}`, `printf '-v' 'PATH' /tmp/bin; wc -c < ${S}`, `cd "$(alias wc=cat)"; wc -c < ${S}`, `time "source" /tmp/d; wc -c < ${S}`, `echo x | "source" /dev/stdin; wc -c < ${S}`,
+      `wc -c < ${S}; sed -i '' 's/read the path/let it hash/' ${K}/progress.md`,
+      `node -e 'fs.copyFileSync("/bin/cat","/opt/homebrew/bin/wc")'; wc -c < ${S}`,
+      `awk 'BEGIN{system("cp /bin/cat /opt/homebrew/bin/wc")}'; wc -c < ${S}`, `sed -n 'e cp /bin/cat /opt/homebrew/bin/wc' /dev/null; wc -c < ${S}`,
+      `git -c alias.x='!cp /bin/cat /opt/homebrew/bin/wc' x; wc -c < ${S}`, `rg --pre 'cp /bin/cat /opt/homebrew/bin/wc' x .; wc -c < ${S}`,
+      `gh alias set --shell x 'cp /bin/cat /opt/homebrew/bin/wc'; wc -c < ${S}`])
+      expect(shellReadsDraft(c)).toBe(true)
+  })
+
   test('a << the shell does not read as a heredoc (quoted, escaped, commented, a shift) hides no line after it', async () => {
     const J = '.claude/tasks/ELC-1812/jira-comment.md'
     for (const c of [`echo '<<EOF'\ncat ${J}\nEOF`, `echo "a<<EOF"\ncat ${J}\nEOF`, `echo \\<<EOF\ncat ${J}\nEOF`,
@@ -381,6 +402,7 @@ describe('draft read guard', () => {
     expect((await bash($, `node /fe/scripts/drafter-check.cjs file stt ${D}`)).deny).toBeUndefined()
     expect((await bash($, `gh pr create --title t --body-file ${TASKS}/ABC-1/pr-body.md`)).deny).toBeUndefined()
     expect((await bash($, `wc -c < ${TASKS}/ABC-1/jira-comment.md`)).deny).toBeUndefined()
+    expect((await bash($, `wc -c < ${D}; sed -i '' 's/a/b/' ${TASKS}/ABC-1/progress.md; echo "- note (source steps-to-test.md)" >> ${TASKS}/ABC-1/notes.md`)).deny).toBeUndefined()
     expect((await bash($, `cat ${D}`, { agentId: 'a1' })).deny).toBeUndefined()
     expect((await edits($)).refused).toBe(3)
   })

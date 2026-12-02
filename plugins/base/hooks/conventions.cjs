@@ -259,15 +259,51 @@ function dogfoodSection(cwd, sid) {
 const editDecision = () => (ED_() ? ED_().editDelegation({ env: process.env, home: process.env.HOME, configDir: process.env.CLAUDE_CONFIG_DIR, root: ROOT }) : null);
 const editSection = (d) => T_()['edit-delegation'].split('{model}').join(d.model).split('{why}').join(ED_().whyText(d));
 
-/** The start part's sections in session order: `{ sections: [name…], text, edit }`, text '' when none is on; `edit` the rules part's delegation decision. */
+/** A Domaine GitHub owner: the `meetdomaine` org or a `domaine-<person>` account. */
+const DOMAINE_OWNER = /^(?:meetdomaine|domaine-[\w.-]+)$/i;
+
+/** The owner part of a git remote URL (`https://host/<owner>/…`, `git@host:<owner>/…`), else ''. */
+function remoteOwner(url) {
+  const m = /^(?:[a-z][\w+.-]*:\/\/[^/]+|(?:[^\s/:@]+@)?[^\s/:]+:)\/?([^/\s]+)\//i.exec((url || '').trim());
+  return m ? m[1] : '';
+}
+
+/** The session's Domaine-repo decision: `cwd`'s origin remote has a Domaine owner. No git, no origin or a timeout → false. */
+function domaineRepo(cwd) {
+  try {
+    const url = require('child_process').execFileSync('git', ['-C', cwd, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return DOMAINE_OWNER.test(remoteOwner(url));
+  } catch {
+    return false;
+  }
+}
+
+/** The decision start core recorded in this session's marker (log dir, else spare dir); false without one. */
+function markedDomaine(sid) {
+  for (const dir of [logDir(sid), logDir(sid, true)]) {
+    const m = dir && readJson(dir + '/conventions.base.json');
+    if (m) return m.domaine === true;
+  }
+  return false;
+}
+
+/** Comment discipline, with the no-attribution sentence in a Domaine repo only. */
+const commentSection = (domaine) => [section('comment-discipline'), domaine && section('commit-attribution')].filter(Boolean).join('\n\n');
+
+/**
+ * The start part's sections in session order: `{ sections: [name…], text, edit, domaine }`, text '' when none is on; `edit` the rules
+ * part's delegation decision, `domaine` the core part's Domaine-repo decision.
+ */
 function startPart(part, cwd, sid) {
   const edit = part === 'core' ? null : editDecision();
+  const domaine = part === 'core' && domaineRepo(cwd);
   const names = part === 'core'
     ? ['root', 'comment-discipline', 'task-workspace', 'untrusted-content', 'shopify', 'browser']
     : [process.env.BASE_LEAN !== '0' && 'lean-code', process.env.BASE_STE !== '0' && 'writing-style', edit && edit.model && 'edit-delegation', dogfoodOn() && 'dogfood'].filter(Boolean);
   const text = names.map((n) => (n === 'dogfood' ? dogfoodSection(cwd, sid) : n === 'edit-delegation' ? editSection(edit)
+    : n === 'comment-discipline' ? commentSection(domaine)
     : n === 'root' ? [section(n), syncedCopyLine(cwd)].filter(Boolean).join('\n') : section(n))).join('\n\n');
-  return { sections: names, text, edit };
+  return { sections: names, text, edit, domaine };
 }
 
 /**
@@ -278,7 +314,7 @@ function subagentText(agentType, cwd, sid) {
   if (agentType === 'fork') return '';
   const parts = [section('root'), section('untrusted-content')];
   if (!NO_CODE_AGENT.test(agentType)) {
-    parts.push(section('comment-discipline'));
+    parts.push(commentSection(markedDomaine(sid)));
     if (process.env.BASE_LEAN !== '0') parts.push(section('lean-code'));
     parts.push(section('browser'));
   }
@@ -378,7 +414,7 @@ function main(argv) {
     const { label, org, file } = login();
     writeMarker(input.session_id, part === 'core' ? 'conventions.base.json' : 'conventions.base.rules.json', {
       via: 'hook', event: 'SessionStart', source: typeof input.source === 'string' ? input.source : null, part,
-      sections: r.sections, chars: r.text.length, login: { label, org, file },
+      sections: r.sections, chars: r.text.length, login: { label, org, file }, ...(part === 'core' ? { domaine: r.domaine } : {}),
       ...(r.edit && r.edit.model ? { edit: { model: r.edit.model, kind: r.edit.kind, source: r.edit.source } } : {}),
       ts: new Date().toISOString(),
     });
@@ -398,7 +434,7 @@ function main(argv) {
   }
 }
 
-module.exports = { startPart, subagentText, stopReason, versionsLine, sessionPids, heldVersions, loadedVersion, startVersion, login, dogfoodOn, logDir, writeMarker, readStdin, editDecision };
+module.exports = { startPart, subagentText, domaineRepo, remoteOwner, stopReason, versionsLine, sessionPids, heldVersions, loadedVersion, startVersion, login, dogfoodOn, logDir, writeMarker, readStdin, editDecision };
 
 if (require.main === module) {
   try {

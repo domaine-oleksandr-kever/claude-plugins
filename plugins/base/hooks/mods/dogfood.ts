@@ -21,6 +21,7 @@ import {
   designedRefusal,
   dogfoodMode,
   enabledNames,
+  errorKey,
   errorLine,
   failureLine,
   fenced,
@@ -36,6 +37,7 @@ import {
   pluginScripts,
   priorErrors,
   repoOf,
+  reportedKeys,
   scriptLast,
   seen,
   slugOf,
@@ -166,18 +168,28 @@ async function git($: $, root: string, args: string[]): Promise<string | null> {
 }
 
 /**
- * base.dogfood as the file the Stop command hook reads, with `errors`: the prior file's failures after the last report, plus
- * `add`. The list lives in the file alone; a failed read starts it empty, a failed write is ignored.
+ * base.dogfood as the file the Stop command hook reads, with `errors`: the prior file's main-loop failures after the last
+ * report, plus `add` unless a report this session already closed the same failure (`reported`, `errorKey`s); a subagent's
+ * `add` goes to `agentErrors`, which only a report reads. The lists live in the file alone; a failed read starts them empty,
+ * a failed write is ignored. True when `add` was such a known failure.
  */
-async function mirror($: $, add?: ScriptError): Promise<void> {
+async function mirror($: $, add?: ScriptError, agent = false): Promise<boolean> {
   try {
     const s = await read($, dogfood)
     const dir = s && logDir(await $.env.get('HOME'), await $.env.get('DOMAINE_LOG_DIR'), s.sid)
-    if (!s || !dir) return
+    if (!s || !dir) return false
     const file = `${dir}/dogfood-state.json`
-    const errors = [...priorErrors(await $.fs.read(file).catch(() => null), s.sid, s.reportMs), ...(add ? [add] : [])].slice(-MAX_ERRORS)
-    await $.fs.write(file, `${JSON.stringify({ sid: s.sid, failMs: s.failMs, script: s.script, reportMs: s.reportMs, errors })}\n`)
-  } catch {}
+    const prior = await $.fs.read(file).catch(() => null)
+    const reported = reportedKeys(prior, s.sid, s.reportMs).slice(-MAX_ERRORS)
+    const known = !!add && reported.includes(errorKey(add))
+    const fresh = add && !known ? [add] : []
+    const errors = [...priorErrors(prior, s.sid, s.reportMs), ...(agent ? [] : fresh)].slice(-MAX_ERRORS)
+    const agentErrors = [...priorErrors(prior, s.sid, s.reportMs, 'agentErrors'), ...(agent ? fresh : [])].slice(-MAX_ERRORS)
+    await $.fs.write(file, `${JSON.stringify({ sid: s.sid, failMs: s.failMs, script: s.script, reportMs: s.reportMs, errors, agentErrors, reported })}\n`)
+    return known
+  } catch {
+    return false
+  }
 }
 
 /** Registers the command on every session start and at the first prompt of a new session id; a new id starts clean. */
@@ -342,15 +354,14 @@ export function registerDogfood(on: On): void {
     // A line the script does not end owns no exit code (`| head` hides it): only the script's own trace or `error=` line speaks for it.
     const failed = failureLine(text) || (scriptLast(e.command) ? bashFailed(r) && !designedRefusal(text, script) : bashFailed(r) && pluginScripts(e.command).some(s => crashedIn(text, s)))
     if (!failed || !(await dogfoodOn($).catch(() => false))) return r
+    let known = false
     try {
       await logDefect($, `script failed: ${script}`)
-      if (e.agentId === undefined) {
-        const now = await $.clock.now()
-        await update($, dogfood, s => (s ? { ...s, failMs: now, script } : s))
-        await mirror($, { script, line: errorLine(text), ms: now })
-      }
+      const now = await $.clock.now()
+      if (e.agentId === undefined) await update($, dogfood, s => (s ? { ...s, failMs: now, script } : s))
+      known = await mirror($, { script, line: errorLine(text), ms: now }, e.agentId !== undefined)
     } catch {}
-    return { ...r, context: [...(r.context ?? []), NUDGE] }
+    return known ? r : { ...r, context: [...(r.context ?? []), NUDGE] }
   })
 
   on('command.run', { command: COMMAND.name }, async $ => ({ text: await listing($) }))

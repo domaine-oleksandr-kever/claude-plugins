@@ -129,6 +129,17 @@ describe('resolver', () => {
     }
   })
 
+  t('a key only in the command output a person prompt carries is data, not the conversation key; the prose around it still is', async ($, on) => {
+    const { w } = world(on, { branch: 'main' })
+    addWorkspace(w, 'ABC-77', MD, NOW - 20 * HOUR)
+    addWorkspace(w, 'ABC-88', MD, NOW - 20 * HOUR)
+    await start($)
+    await submit($, '<bash-input>./cleanup.sh --run</bash-input><bash-stdout>deleted 1  [ABC-77] Kever\ndeleted 2  [ABC-88] Kever\n[still running]</bash-stdout><bash-stderr></bash-stderr>')
+    expect((await peek($)).lastKey).toBeNull()
+    await submit($, 'work on ABC-77 <bash-stdout>[ABC-88] Kever')
+    expect((await peek($)).lastKey).toBe('ABC-77')
+  })
+
   t('a rejected git run falls through to the newest workspace', async ($, on) => {
     const { w, calls } = world(on, { gitRejects: true })
     addWorkspace(w, 'ABC-1591', MD, NOW - 2 * HOUR)
@@ -431,6 +442,22 @@ describe('refresh', () => {
     expect((await peek($)).progress.workId).toBe('base-mods')
   })
 
+  t('a Write or Edit into another workspace makes it the session\'s work over the newest progress.md; a subagent\'s, a tmp/ file or a file beside the workspaces does not', async ($, on) => {
+    const { w } = world(on, { branch: 'main' })
+    addWorkspace(w, 'base-mods', MD, NOW - HOUR)
+    addWorkspace(w, 'older', MD, NOW - 2 * HOUR)
+    await start($)
+    expect((await peek($)).progress.workId).toBe('base-mods')
+    await $.tool.call({ tool: 'Write', file_path: `${TASKS}/older/notes.md`, content: NOTES })
+    expect((await peek($)).progress).toMatchObject({ workId: 'older', guessed: false })
+    expect((await peek($)).lastKey).toBe('older')
+    await $.tool.call({ tool: 'Write', file_path: `${TASKS}/INDEX.md`, content: '- older' })
+    await $.tool.call({ tool: 'Write', file_path: `${TASKS}/base-mods/notes.md`, content: NOTES, agentId: 'a1' })
+    await $.tool.call({ tool: 'Write', file_path: `${TASKS}/base-mods/tmp/x.json`, content: '{}' })
+    expect((await peek($)).lastKey).toBe('older')
+    expect((await peek($)).progress.workId).toBe('older')
+  })
+
   t('git checkout in Bash resolves again; other commands do not', async ($, on) => {
     const { w, calls } = world(on)
     addWorkspace(w, 'ABC-1591')
@@ -678,6 +705,31 @@ describe('staleness', () => {
     expect((await peek($)).progress).toMatchObject({ workId: 'ABC-77', lastSavableMs: 0, agentsSince: 0, editsSince: 0, stale: false })
     await submit($, 'back to ABC-1591')
     expect((await peek($)).progress).toMatchObject({ workId: 'ABC-1591', lastSavableMs: NOW, agentsSince: 1, editsSince: 1, stale: true })
+  })
+
+  t('Bash appends to another workspace make it the session\'s and a grep of the guessed one does not: the stale line names the one written', async ($, on) => {
+    const { w, calls, clock } = world(on, { branch: 'feat/config-migrations' })
+    addWorkspace(w, 'dictation', MD, NOW - HOUR)
+    addWorkspace(w, 'after-0.1.5', MD, NOW - 2 * HOUR)
+    await start($)
+    expect((await peek($)).progress).toMatchObject({ workId: 'dictation', guessed: true })
+    w.bash = cmd => {
+      if (cmd.includes('>>')) w.files[`${TASKS}/after-0.1.5/notes.md`] = { text: NOTES, mtimeMs: clock.now() + 1 }
+      return { result: '' }
+    }
+    const append = () => $.tool.call({ tool: 'Bash', command: "cat >> .claude/tasks/after-0.1.5/notes.md <<'EOF'\n- plan\nEOF" })
+    await append()
+    expect((await peek($)).progress).toMatchObject({ workId: 'after-0.1.5', guessed: false })
+    await $.tool.call({ tool: 'Bash', command: 'grep -n RefCell .claude/tasks/dictation/notes.md | head -20' })
+    expect((await peek($)).progress.workId).toBe('after-0.1.5')
+    await clock.advance(60_000)
+    await agent($)
+    await clock.advance(5 * 60_000)
+    await submit($, 'go on')
+    expect(calls.prompts.at(-1)?.context ?? []).toEqual([])
+    await clock.advance(17 * 60_000)
+    await submit($, 'go on')
+    expect(calls.prompts.at(-1)?.context).toEqual(['workspace stale 22 min: save findings to .claude/tasks/after-0.1.5/notes.md before answering'])
   })
 
   t('no workspace is never stale', async ($, on) => {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { pushEvent, EVENT_CAP } from '../events.ts'
 import { notesTail, parseProgress } from '../workspace/progress-parse.ts'
-import { isWorkId, keyFromBranch, projectOf, slugFromBranch, ticketKeys } from '../workspace/workid.ts'
+import { isWorkId, keyFromBranch, projectOf, slugFromBranch, spokenText, ticketKeys } from '../workspace/workid.ts'
 
 describe('work id', () => {
   test('keyFromBranch', () => {
@@ -20,6 +20,7 @@ describe('work id', () => {
     expect(slugFromBranch('feature/a--b')).toBeNull()
     expect(slugFromBranch('feature/Header')).toBeNull()
     expect(slugFromBranch('feature/x-')).toBeNull()
+    expect(slugFromBranch('release/after-0.1.5')).toBe('after-0.1.5')
     expect(slugFromBranch('')).toBeNull()
     expect(slugFromBranch(null)).toBeNull()
   })
@@ -35,6 +36,14 @@ describe('work id', () => {
     expect(ticketKeys(null, known)).toEqual([])
   })
 
+  test('spokenText drops the command output the host framed into a prompt, closed or cut off', () => {
+    expect(spokenText('<bash-input>./list.sh</bash-input><bash-stdout>[ABC-1] x\n[ABC-2] y</bash-stdout><bash-stderr>ABC-3</bash-stderr>')).toBe('<bash-input>./list.sh</bash-input>')
+    expect(spokenText('see ABC-9 <local-command-stdout>ABC-4</local-command-stdout> then')).toBe('see ABC-9  then')
+    expect(spokenText('<bash-stdout>[ABC-5] still running')).toBe('')
+    expect(spokenText('plain ABC-6')).toBe('plain ABC-6')
+    expect(spokenText(null)).toBe('')
+  })
+
   test('projectOf', () => {
     expect(projectOf('ABC-1591')).toBe('ABC')
     expect(projectOf('base-mods')).toBeNull()
@@ -44,6 +53,8 @@ describe('work id', () => {
   test('isWorkId accepts a key or a slug, never a path', () => {
     expect(isWorkId('ABC-1591')).toBe(true)
     expect(isWorkId('base-mods')).toBe(true)
+    expect(isWorkId('after-0.1.5')).toBe(true)
+    for (const bad of ['.', '..', '.x', 'x.', 'a..b', 'a.-b', '../a.b']) expect([bad, isWorkId(bad)]).toEqual([bad, false])
     expect(isWorkId('ABC-1591-x')).toBe(false)
     expect(isWorkId('../x')).toBe(false)
     expect(isWorkId('a/b')).toBe(false)

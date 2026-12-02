@@ -338,12 +338,13 @@ export function bashFailed(r: { isError?: true; result?: unknown }): boolean {
 
 /**
  * The `error=` reasons that are refusals: the caller's input or usage, the checkout or toml, a store state a guard
- * stops at, a named thing that is not there, a designed degrade rung, a credential not set up. Every other
- * reason — a tool or the plugin's own file missing, a credential set but rejected, a remote call, the script's own
+ * stops at, a named thing that is not there, a designed degrade rung, a credential not set up or a CLI login that
+ * expired (`auth_expired … token_source=session`). Every other
+ * reason — a tool or the plugin's own file missing, a credential set but rejected (`auth_expired` with a token), a remote call, the script's own
  * machinery — is a failure. Matched against the text after `error=`; a free-text reason (`unknown arg: x`) counts too.
  */
 const REFUSAL = new RegExp(`^(?:${[
-  'usage', 'unknown[_ ]', 'unexpected_', 'missing[_ ]', 'too many ', '(?:--)?[a-z][a-z-]* (?:requires|needs) ', 'conflicting_', 'ambiguous_',
+  'usage', 'unknown[_ ]', 'auth_expired\\b(?=.*\\btoken_source=session\\b)', 'unexpected_', 'missing[_ ]', 'too many ', '(?:--)?[a-z][a-z-]* (?:requires|needs) ', 'conflicting_', 'ambiguous_',
   'not_a_', 'not_applied', 'upload_rejected\\b', 'unusable_', 'unsupported_', 'no uncommented ', 'config not found',
   'no_(?:store|such_dir|origin|free_port|node_modules|jira_credentials|(?:admin|theme|figma)_token)\\b', 'bad_(?:theme_id|file|build_script)\\b',
   'file_not_writable\\b', '(?:\\w+_)?invalid_(?!\\w*(?:token|credentials)\\b)',
@@ -373,14 +374,36 @@ export function errorLine(text: string): string {
 /** One unreported plugin-script failure of the main loop, as dogfood-state.json's `errors` lists them. */
 export type ScriptError = { script: string; line: string; ms: number }
 
-/** The `errors` of a prior dogfood-state.json text that belong to session `sid` and came after the report at `reportMs`. */
-export function priorErrors(json: string | null, sid: string, reportMs: number): ScriptError[] {
+/**
+ * The `errors` (or a subagent's, `agentErrors`: a report can close them, the Stop hook never counts them) of a prior
+ * dogfood-state.json text that belong to session `sid` and came after the report at `reportMs`.
+ */
+export function priorErrors(json: string | null, sid: string, reportMs: number, field: 'errors' | 'agentErrors' = 'errors'): ScriptError[] {
   try {
-    const s = JSON.parse(json ?? '') as { sid?: unknown; errors?: unknown }
-    if (s.sid !== sid || !Array.isArray(s.errors)) return []
-    return s.errors.filter(
+    const s = JSON.parse(json ?? '') as Record<string, unknown>
+    const list = s[field]
+    if (s.sid !== sid || !Array.isArray(list)) return []
+    return list.filter(
       (e): e is ScriptError => !!e && typeof e.script === 'string' && typeof e.line === 'string' && typeof e.ms === 'number' && e.ms > reportMs,
     )
+  } catch {
+    return []
+  }
+}
+
+/** What makes two failures one: the script and its `error=<reason>` word, else its whole line. */
+export const errorKey = (e: { script: string; line: string }): string => `${e.script} ${/^error=\S+/.exec(e.line)?.[0] ?? e.line}`
+
+/** The `reported` keys of a prior dogfood-state.json text of session `sid`, plus those of its `errors` and `agentErrors` the report at `reportMs` closed. */
+export function reportedKeys(json: string | null, sid: string, reportMs: number): string[] {
+  try {
+    const s = JSON.parse(json ?? '') as { sid?: unknown; errors?: unknown; agentErrors?: unknown; reported?: unknown }
+    if (s.sid !== sid) return []
+    const prior = Array.isArray(s.reported) ? s.reported.filter((k): k is string => typeof k === 'string') : []
+    const closed = [s.errors, s.agentErrors].flatMap(l =>
+      Array.isArray(l) ? l.filter((e): e is ScriptError => !!e && typeof e.script === 'string' && typeof e.line === 'string' && typeof e.ms === 'number' && e.ms <= reportMs).map(errorKey) : [],
+    )
+    return [...new Set([...prior, ...closed])]
   } catch {
     return []
   }

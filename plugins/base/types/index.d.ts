@@ -84,7 +84,7 @@ declare module 'claude-code' {
       progress: BaseProgress | null
       /** The work id `/base-progress <KEY>` pinned; null follows the branch and the conversation. */
       pin: string | null
-      /** The last work id detected in the session. */
+      /** The last ticket a person's prompt named, or the workspace the session last wrote into. */
       lastKey: string | null
       sessionId: string | null
       /** Oldest first, at most 200; any plugin reads, base writes. Stays [] under BASE_EVENT_LOG=0. */

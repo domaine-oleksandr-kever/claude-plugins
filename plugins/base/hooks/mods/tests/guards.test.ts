@@ -9,6 +9,12 @@ import { NOW, PEEK, SLIM_VIEW, eventsOf, peek, ran, start, world } from './world
 const t = (name: string, body: ($: any, on: On) => Promise<void>) => test(name, { plugins: [PEEK] }, body)
 const bash = ($: any, command: string) => $.tool.call({ tool: 'Bash', command })
 const NV_DENY = 'Domaine convention (references/commit-message-format.md): git hooks are quality gates — never …'
+/** A world on HOME whose core marker records conventions.cjs's Domaine-repo decision (`null`: no marker). */
+const repo = (on: On, domaine: boolean | null, over: Record<string, unknown> = {}) => {
+  const r = world(on, { ...over, env: { HOME, ...((over.env as Record<string, string>) ?? {}) } })
+  if (domaine !== null) r.w.files[`${HOME}/.claude/domaine/log/s1/conventions.base.json`] = { text: JSON.stringify({ part: 'core', domaine }), mtimeMs: 0 }
+  return r
+}
 
 // The attribution rows of the commit-guard matrix: `block` must stay closed, `allow` must stay open.
 const BLOCK: [string, string][] = [
@@ -62,8 +68,8 @@ describe('no AI attribution (matcher)', () => {
 })
 
 describe('Bash guards (tool.call)', () => {
-  t('an attribution trailer → denied before any spawn; one guard line; the tool never runs', async ($, on) => {
-    const { calls } = world(on, { run: () => ran(0) })
+  t('an attribution trailer in a Domaine repo → denied before any spawn; one guard line; the tool never runs', async ($, on) => {
+    const { calls } = repo(on, true, { run: () => ran(0) })
     const r = await bash($, BLOCK[0]![1])
     expect(r).toEqual({ deny: ATTRIBUTION_DENY })
     expect(calls.runs.length).toBe(0)
@@ -124,15 +130,32 @@ describe('Bash guards (tool.call)', () => {
   })
 
   t('BASE_GUARD=0 → neither guard runs', async ($, on) => {
-    const { calls } = world(on, { env: { BASE_GUARD: '0' }, run: () => ran(2, '', 'x') })
+    const { calls } = repo(on, true, { env: { BASE_GUARD: '0' }, run: () => ran(2, '', 'x') })
     expect((await bash($, BLOCK[0]![1])).result).toBe('ok')
     expect((await bash($, 'git commit -n -m x')).result).toBe('ok')
     expect(calls.runs.length).toBe(0)
     expect(calls.below.length).toBe(2)
   })
 
+  t('an attribution trailer outside a Domaine repo, or with no core marker, or an unreadable one → no attribution deny', async ($, on) => {
+    const { w, calls } = repo(on, false, { run: () => ran(0) })
+    expect((await bash($, BLOCK[0]![1])).result).toBe('ok')
+    delete w.files[`${HOME}/.claude/domaine/log/s1/conventions.base.json`]
+    expect((await bash($, BLOCK[1]![1])).result).toBe('ok')
+    w.files[`${HOME}/.claude/domaine/log/s1/conventions.base.json`] = { text: '{', mtimeMs: 0 }
+    expect((await bash($, BLOCK[2]![1])).result).toBe('ok')
+    expect(calls.below.length).toBe(3)
+    expect(await eventsOf($, 'guard')).toEqual([])
+  })
+
+  t('the spare marker ($TMPDIR/domaine-log) carries the decision when the log dir has none', async ($, on) => {
+    const { w } = world(on, { env: { TMPDIR: '/var/tmp' }, run: () => ran(0) })
+    w.files['/var/tmp/domaine-log/s1/conventions.base.json'] = { text: JSON.stringify({ part: 'core', domaine: true }), mtimeMs: 0 }
+    expect(await bash($, BLOCK[0]![1])).toEqual({ deny: ATTRIBUTION_DENY })
+  })
+
   t('BASE_EVENT_LOG=0 → the deny stands, nothing logged', async ($, on) => {
-    world(on, { env: { BASE_EVENT_LOG: '0' }, run: () => ran(2, '', 'nope') })
+    repo(on, true, { env: { BASE_EVENT_LOG: '0' }, run: () => ran(2, '', 'nope') })
     expect(await bash($, 'git commit -n -m x')).toEqual({ deny: 'nope' })
     expect(await bash($, BLOCK[1]![1])).toEqual({ deny: ATTRIBUTION_DENY })
     expect((await peek($)).events).toEqual([])

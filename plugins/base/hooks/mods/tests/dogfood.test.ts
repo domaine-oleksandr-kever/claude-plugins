@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { NUDGE, TOOL, bashText, cacheDirOf, marketplaceOf, capEvidence, crashedIn, defectBody, deniedNotRun, designedRefusal, dogfoodAccounts, errorLine, failureLine, pluginScript, pluginScripts, priorErrors, scriptLast, seen, slugOf, startVersion, syncedRoot, versionsLine, versionsOf } from '../dogfood/text.ts'
+import { NUDGE, TOOL, bashText, cacheDirOf, marketplaceOf, capEvidence, crashedIn, defectBody, deniedNotRun, designedRefusal, dogfoodAccounts, errorKey, errorLine, failureLine, pluginScript, pluginScripts, priorErrors, reportedKeys, scriptLast, seen, slugOf, startVersion, syncedRoot, versionsLine, versionsOf } from '../dogfood/text.ts'
 import { NOW, PEEK, ROOT, TEXT, eventsOf, peek, ran, run, start, submit, world } from './world.ts'
 
 const t = (name: string, body: ($: any, on: On) => Promise<void>) => test(name, { plugins: [PEEK] }, body)
@@ -13,7 +13,7 @@ const INSTALLED = `${HOME}/.claude/plugins/installed_plugins.json`
 const KNOWN = `${HOME}/.claude/plugins/known_marketplaces.json`
 const SCRIPT_CMD = 'node /home/dev/.claude/plugins/cache/domaine/base/0.9.0/scripts/shopify-validate.cjs in.md'
 const FAILED = { isError: true, result: 'Exit code 1\nError: bad input', text: 'Exit code 1\nError: bad input' }
-/** `error=` reasons the fe, base and be scripts print for a caller's mistake, a guard, a designed degrade or a credential not set up: silent. */
+/** `error=` reasons the fe, base and be scripts print for a caller's mistake, a guard, a designed degrade, a credential not set up or a CLI login that expired: silent. */
 const REFUSALS = [
   'usage (get needs --theme and --file)', 'usage: session-theme.sh unpin <toml> (--help prints usage)', 'unknown_arg arg=--x (--help prints usage)',
   'unknown_command cmd=x', 'unknown arg: --x (--help prints usage)', 'missing_value flag=--theme', 'missing value for --name', 'create requires --name "<new theme name>"',
@@ -24,12 +24,13 @@ const REFUSALS = [
   'invalid_cloud_id value=x', 'settings_drift', 'overlay_store_mismatch store=x', 'theme_limit — store is at its theme cap', 'worktree_dirty path=x',
   'branch_checked_out_elsewhere branch=b', 'not_a_git_repo — run this from the project repo', 'no_jira_credentials (JIRA_EMAIL + JIRA_API_TOKEN)',
   'no_admin_token', 'no_theme_token (themecli)', 'no_figma_token (FIGMA_TOKEN, from the environment or .env)',
+  'auth_expired store=x.myshopify.com token_source=session',
   '--env requires --pin-toml', '--copy needs a path (usage: worktree-setup.sh <KEY> [--copy <path>])', '--port needs a value', 'from_file_invalid_json file=x',
 ]
 /** `error=` reasons that are a failure: a tool, the plugin's own file, a credential set but rejected, a remote call or the script's machinery broke. */
 const FAILURES = [
   'cli_list_failed store=x token_source=env', 'cli_list_unreadable theme=1', 'invalid_admin_token source=env', 'cli_pull_failed theme=1 store=x token_source=toml',
-  'cli_push_failed theme=1 store=x token_source=env',
+  'cli_push_failed theme=1 store=x token_source=env', 'auth_expired store=x.myshopify.com token_source=env', 'auth_expired store=x.myshopify.com token_source=toml',
   'store_execute_failed (no app)', 'store_execute_failed_mutation (x)', 'http_401 url=x', 'http_status http=503 host=x', 'gql_errors log=x',
   'non_json_response log=x', 'cli_push_reported_errors file=x', 'upsert_user_errors x', 'build_failed (npm run build):', 'shopify_cli_not_found',
   'jq_not_found', 'curl_not_found', 'runner_not_found path=x', 'common_lib_not_found path=x', 'session_lib_not_found path=x', 'jq not found on PATH',
@@ -700,22 +701,63 @@ describe('the dogfood-state.json mirror', () => {
     const { w, clock } = world(on, { env: ON })
     w.bash = () => FAILED
     await start($)
-    expect(w.files[FILE]!.text).toBe('{"sid":"s1","failMs":0,"script":"","reportMs":0,"errors":[]}\n')
+    expect(w.files[FILE]!.text).toBe('{"sid":"s1","failMs":0,"script":"","reportMs":0,"errors":[],"agentErrors":[],"reported":[]}\n')
     await clock.advance(1000)
     await bash($, SCRIPT_CMD)
     const first = { script: 'shopify-validate.cjs', line: 'Error: bad input', ms: NOW + 1000 }
-    expect(mirrored(w)).toEqual({ sid: 's1', failMs: NOW + 1000, script: 'shopify-validate.cjs', reportMs: 0, errors: [first] })
+    expect(mirrored(w)).toEqual({ sid: 's1', failMs: NOW + 1000, script: 'shopify-validate.cjs', reportMs: 0, errors: [first], agentErrors: [], reported: [] })
     await clock.advance(1000)
     await bash($, 'bash plugins/fe/scripts/theme-json.sh get')
     expect(mirrored(w).errors).toEqual([first, { script: 'theme-json.sh', line: 'Error: bad input', ms: NOW + 2000 }])
     await clock.advance(1000)
     await report($)
-    expect(mirrored(w)).toEqual({ sid: 's1', failMs: NOW + 2000, script: 'theme-json.sh', reportMs: NOW + 3000, errors: [] })
-    const { errors: _, ...state } = mirrored(w)
+    const reported = ['shopify-validate.cjs Error: bad input', 'theme-json.sh Error: bad input']
+    expect(mirrored(w)).toEqual({ sid: 's1', failMs: NOW + 2000, script: 'theme-json.sh', reportMs: NOW + 3000, errors: [], agentErrors: [], reported })
+    const { errors: _, agentErrors: ___, reported: __, ...state } = mirrored(w)
     expect((await peek($)).dogfood).toEqual(state)
     await clock.advance(1000)
-    await bash($, SCRIPT_CMD)
-    expect(unreported(w).map(e => e.ms)).toEqual([NOW + 4000])
+    expect((await bash($, SCRIPT_CMD)).context ?? []).toEqual([])
+    expect(unreported(w)).toEqual([])
+    expect(mirrored(w).reported).toEqual(reported)
+    w.bash = () => ({ isError: true, result: 'Exit code 5\nerror=gql_errors log=x' })
+    await clock.advance(1000)
+    expect((await bash($, SCRIPT_CMD)).context).toEqual([NUDGE])
+    expect(unreported(w).map(e => e.ms)).toEqual([NOW + 5000])
+  })
+
+  t('a failure a report closed this session, repeated with other details, is not counted again; another reason is', async ($, on) => {
+    const { w, clock } = world(on, { env: ON })
+    const gql = (log: string) => () => ({ isError: true, result: `Exit code 5\nerror=gql_errors log=${log}` })
+    const cmd = 'bash plugins/fe/scripts/shopify-admin-gql.sh --query q.graphql'
+    w.bash = gql('a')
+    await start($)
+    expect((await bash($, cmd)).context).toEqual([NUDGE])
+    await clock.advance(1000)
+    await report($)
+    expect(unreported(w)).toEqual([])
+    for (const log of ['b', 'c']) {
+      w.bash = gql(log)
+      await clock.advance(1000)
+      expect((await bash($, cmd)).context ?? []).toEqual([])
+      expect(unreported(w)).toEqual([])
+    }
+    w.bash = () => ({ isError: true, result: 'Exit code 5\nerror=non_json_response log=x' })
+    expect((await bash($, cmd)).context).toEqual([NUDGE])
+    expect(unreported(w).map(e => e.line)).toEqual(['error=non_json_response log=x'])
+  })
+
+  t('a subagent\'s failure never arms the stop, but its report closes the same failure for the main loop too', async ($, on) => {
+    const { w, clock } = world(on, { env: ON })
+    w.bash = () => ({ isError: true, result: 'Exit code 5\nerror=gql_errors log=x' })
+    const cmd = 'bash plugins/fe/scripts/shopify-admin-gql.sh --query q.graphql'
+    await start($)
+    expect((await $.tool.call({ tool: 'Bash', command: cmd, agentId: 'a1' })).context).toEqual([NUDGE])
+    expect(unreported(w)).toEqual([])
+    await clock.advance(1000)
+    await report($, { agentId: 'a1' })
+    await clock.advance(1000)
+    expect((await bash($, cmd)).context ?? []).toEqual([])
+    expect(unreported(w)).toEqual([])
   })
 
   t('a new session id gets its own file; DOMAINE_LOG_DIR moves it', async ($, on) => {
@@ -724,7 +766,7 @@ describe('the dogfood-state.json mirror', () => {
     w.sid = 's2'
     await submit($, 'after a clear')
     expect(mirrored(w, '/var/log/domaine/s1/dogfood-state.json').sid).toBe('s1')
-    expect(mirrored(w, '/var/log/domaine/s2/dogfood-state.json')).toEqual({ sid: 's2', failMs: 0, script: '', reportMs: 0, errors: [] })
+    expect(mirrored(w, '/var/log/domaine/s2/dogfood-state.json')).toEqual({ sid: 's2', failMs: 0, script: '', reportMs: 0, errors: [], agentErrors: [], reported: [] })
     expect(w.files[FILE]).toBeUndefined()
   })
 
@@ -857,6 +899,17 @@ describe('pure parts', () => {
     expect(priorErrors(json, 's2', 0)).toEqual([])
     expect(priorErrors('{', 's1', 0)).toEqual([])
     expect(priorErrors(null, 's1', 0)).toEqual([])
+  })
+
+  test('errorKey and reportedKeys: the script and its reason word; the prior keys plus the errors a report closed, this session only', () => {
+    expect(errorKey({ script: 'a.sh', line: 'error=gql_errors log=x' })).toBe('a.sh error=gql_errors')
+    expect(errorKey({ script: 'a.sh', line: 'Error: bad input' })).toBe('a.sh Error: bad input')
+    const json = JSON.stringify({ sid: 's1', reported: ['old.sh x', 7], errors: [{ script: 'a.sh', line: 'error=gql_errors log=x', ms: 5 }, { script: 'b.sh', line: 'y', ms: 9 }, null] })
+    expect(reportedKeys(json, 's1', 5)).toEqual(['old.sh x', 'a.sh error=gql_errors'])
+    expect(reportedKeys(json, 's2', 9)).toEqual([])
+    expect(reportedKeys('{', 's1', 0)).toEqual([])
+    expect(reportedKeys(JSON.stringify({ sid: 's1', agentErrors: [{ script: 'c.sh', line: 'z', ms: 3 }] }), 's1', 5)).toEqual(['c.sh z'])
+    expect(priorErrors(JSON.stringify({ sid: 's1', errors: [], agentErrors: [{ script: 'c.sh', line: 'z', ms: 3 }] }), 's1', 0, 'agentErrors')).toEqual([{ script: 'c.sh', line: 'z', ms: 3 }])
   })
 
   test('pluginScript: a path merely named is not a run', () => {

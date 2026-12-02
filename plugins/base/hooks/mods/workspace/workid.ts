@@ -1,7 +1,12 @@
 // Pure work-id extraction for the progress resolver and the session title: a ticket key or a kebab slug.
 
 export const KEY = /\b[A-Z][A-Z0-9]{1,9}-[0-9]{1,7}\b/
-const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const SLUG = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
+/** What the host framed into a prompt as a command's output: a `!` command's or a local slash command's. */
+const OUTPUT = /<(bash-stdout|bash-stderr|local-command-stdout|local-command-stderr)>[\s\S]*?(?:<\/\1>|$)/g
+
+/** A prompt's text without the command output the host framed into it: that output is data, never the person naming a ticket. */
+export const spokenText = (text: string | null | undefined): string => (text ?? '').replace(OUTPUT, '')
 
 /** First ticket key in a branch name, else null. */
 export function keyFromBranch(branch: string | null | undefined): string | null {
@@ -9,7 +14,7 @@ export function keyFromBranch(branch: string | null | undefined): string | null 
   return m ? m[0] : null
 }
 
-/** Last `/` segment of a branch when it is a kebab slug; `HEAD`, empty, `--x` → null. */
+/** Last `/` segment of a branch when it is a slug (`isWorkId`); `HEAD`, empty, `--x` → null. */
 export function slugFromBranch(branch: string | null | undefined): string | null {
   const b = (branch ?? '').trim()
   if (!b || b === 'HEAD') return null
@@ -52,7 +57,7 @@ export function projectsOf(dirs: Iterable<string>): Set<string> {
   return out
 }
 
-/** A ticket key or a kebab slug: the only names the resolver turns into a workspace path. */
+/** A ticket key or a kebab slug (dots allowed between its letters and digits): the only names the resolver turns into a workspace path. */
 export function isWorkId(id: string): boolean {
   return KEY_WHOLE.test(id) || SLUG.test(id)
 }
