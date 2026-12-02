@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { digestText, notesTail, parseProgress } from '../core/progress-parse'
-import { isWorkId, keyFromBranch, keyFromText, projectOf, slugFromBranch, ticketKeys } from '../core/workid'
+import { isWorkId, keyFromBranch, keyFromText, projectOf, slugFromBranch, spokenText, ticketKeys } from '../core/workid'
 
 describe('work id', () => {
   test('keyFromBranch', () => {
@@ -21,6 +21,14 @@ describe('work id', () => {
     expect(slugFromBranch('feature/x-')).toBeNull()
     expect(slugFromBranch('')).toBeNull()
     expect(slugFromBranch(null)).toBeNull()
+  })
+
+  test('spokenText drops the command output the host framed into a prompt, closed or cut off', () => {
+    expect(spokenText('<bash-input>./list.sh</bash-input><bash-stdout>[ELC-1] x\n[ELC-2] y</bash-stdout><bash-stderr>ELC-3</bash-stderr>')).toBe('<bash-input>./list.sh</bash-input>')
+    expect(spokenText('see ELC-9 <local-command-stdout>ELC-4</local-command-stdout> then')).toBe('see ELC-9  then')
+    expect(spokenText('<bash-stdout>[ELC-5] still running')).toBe('')
+    expect(spokenText('plain ELC-6')).toBe('plain ELC-6')
+    expect(spokenText(null)).toBe('')
   })
 
   test('keyFromText returns the last key', () => {

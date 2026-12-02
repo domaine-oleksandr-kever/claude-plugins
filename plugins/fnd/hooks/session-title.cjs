@@ -15,6 +15,9 @@ const path = require('path');
 const KEY_SRC = '\\b[A-Z][A-Z0-9]{1,9}-[0-9]{1,7}\\b';
 const KEY = new RegExp(KEY_SRC);
 const WORKSPACE_KEY = /^[A-Z][A-Z0-9]{1,9}-[0-9]{1,7}$/;
+// The output of a `!` command or a local slash command the host framed into a prompt: data, never
+// the developer naming a ticket. Same rule as mods/core/workid.ts spokenText.
+const COMMAND_OUTPUT = /<(bash-stdout|bash-stderr|local-command-stdout|local-command-stderr)>[\s\S]*?(?:<\/\1>|$)/g;
 const TICKET_HEAD_BYTES = 4096;
 // Bytes, not characters: the title rides in the SessionStart envelope, which is budgeted in bytes
 // (tests/hooks-sim.sh S25) and where a Cyrillic summary costs two of them per character.
@@ -41,7 +44,7 @@ function projectPrefixes(cwd) {
 // under `.claude/tasks/` for the same project. Every match is walked, so a prompt that opens with
 // `UTF-8` and goes on to name the real ticket is still titled by the ticket.
 function promptKey(text, cwd) {
-  const s = String(text || '');
+  const s = String(text || '').replace(COMMAND_OUTPUT, '');
   if (!KEY.test(s)) return null;
   const known = projectPrefixes(cwd);
   const re = new RegExp(KEY_SRC, 'g');

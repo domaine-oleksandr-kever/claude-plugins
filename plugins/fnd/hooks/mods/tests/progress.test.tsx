@@ -264,6 +264,17 @@ describe('resolver', () => {
     }
   })
 
+  t('a key only in the command output a person prompt carries is data, not the conversation key; the prose around it still is', async ($, on) => {
+    const { w } = world(on, { branch: 'main' })
+    addWorkspace(w, 'ELC-77', MD, NOW - 20 * HOUR)
+    addWorkspace(w, 'ELC-88', MD, NOW - 20 * HOUR)
+    await start($)
+    await submit($, '<bash-input>./cleanup.sh --run</bash-input><bash-stdout>deleted 1  [ELC-77] Kever\ndeleted 2  [ELC-88] Kever\n[still running]</bash-stdout><bash-stderr></bash-stderr>')
+    expect((await peek($)).lastKey).toBeNull()
+    await submit($, 'work on ELC-77 <bash-stdout>[ELC-88] Kever')
+    expect((await peek($)).lastKey).toBe('ELC-77')
+  })
+
   t('a rejected git run falls through to the newest workspace', async ($, on) => {
     const { w, calls } = world(on, { gitRejects: true })
     addWorkspace(w, 'ELC-1591', MD, NOW - 2 * HOUR)

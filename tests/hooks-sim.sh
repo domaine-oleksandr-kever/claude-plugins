@@ -4177,6 +4177,15 @@ rm -f "$UPD"/fnd-ses-title-*
 out="$(run_up "$(up_prompt "u12-$$" "https://meetdomaine.atlassian.net/browse/ELC-1215 then ELC-77" "$UPCWD")" FND_HOST=claude)"
 assert_eq U12-browse-url "$(up_title "$out")" "ELC-1215"
 
+# U12b: a key that only the framed output of a `!` command carries is data, not the developer naming
+# a ticket — no title, no marker spent; the prose before it still titles.
+rm -f "$UPD"/fnd-ses-title-*
+out="$(run_up "$(up_prompt "u12b-$$" "<bash-input>git log</bash-input><bash-stdout>ELC-658 fix</bash-stdout>" "$UPT")" FND_HOST=claude FND_CTX_MONITOR=0)"
+assert_eq U12b-output-no-title  "$(up_title "$out")" ""
+assert_eq U12b-output-no-marker "$(marker_files)" 0
+out="$(run_up "$(up_prompt "u12c-$$" "on ELC-1309 <bash-stdout>ELC-658 fix" "$UPT")" FND_HOST=claude FND_CTX_MONITOR=0)"
+assert_eq U12b-prose-titles     "$(up_title "$out")" "ELC-1309"
+
 # U13: a blocked prompt is ERASED, so it may not spend the session's one shot — no title, no
 # marker, and the next prompt that carries a key still gets to name the session.
 rm -f "$UPD"/fnd-ses-title-* "$UPD"/fnd-ctx-band-*

@@ -6,7 +6,7 @@ import type { EngineInterface, On } from 'claude-code'
 import type { FndBandInfo, FndEvent, FndProgress } from '../../../types'
 import { LOG_COMMAND, MOVED, bandLive, pushEvent } from './events'
 import { notesTail, parseProgress } from './progress-parse'
-import { KEY, isWorkId, keyFromBranch, projectOf, slugFromBranch, ticketKeys } from './workid'
+import { KEY, isWorkId, keyFromBranch, projectOf, slugFromBranch, spokenText, ticketKeys } from './workid'
 
 const PANE = 'fnd-progress'
 const COMMAND = {
@@ -121,8 +121,9 @@ async function resolveWorkId($: $, root: string, branch: string | null, inputs: 
 
 /** The most recent ticket the prompt names (`ticketKeys`), else null: the held key stays. */
 async function conversationKey($: $, text: string): Promise<string | null> {
-  if (!KEY.test(text)) return null
-  const keys = ticketKeys(text, await knownProjects($, await $.session.root()))
+  const spoken = spokenText(text)
+  if (!KEY.test(spoken)) return null
+  const keys = ticketKeys(spoken, await knownProjects($, await $.session.root()))
   return keys[0] ?? null
 }
 

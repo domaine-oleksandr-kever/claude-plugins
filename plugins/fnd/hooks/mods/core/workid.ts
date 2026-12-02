@@ -4,6 +4,11 @@
 export const KEY = /\b[A-Z][A-Z0-9]{1,9}-[0-9]{1,7}\b/
 const KEY_ALL = new RegExp(KEY.source, 'g')
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+/** What the host framed into a prompt as a command's output: a `!` command's or a local slash command's. */
+const OUTPUT = /<(bash-stdout|bash-stderr|local-command-stdout|local-command-stderr)>[\s\S]*?(?:<\/\1>|$)/g
+
+/** A prompt's text without the command output the host framed into it: that output is data, never the person naming a ticket. */
+export const spokenText = (text: string | null | undefined): string => (text ?? '').replace(OUTPUT, '')
 
 /** First ticket key in a branch name, else null. */
 export function keyFromBranch(branch: string | null | undefined): string | null {
