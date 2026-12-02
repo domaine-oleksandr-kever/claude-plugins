@@ -131,7 +131,7 @@ theme. A worktree fresh from `/base:worktree` runs **In a worktree** below first
    a templates-only push, local HTML in the Playwright sandbox:
    `<fe root>/references/theme-gotchas.md` → Preview themes.
 6. **Record it as the work stream's session theme.** When a task workspace for this work-id
-   exists, write the `session-theme:` (with ` brand=<b>` after a `--brand <b>` run) and
+   exists, write the `session-theme:` (with ` store=<s>` after a `--store <s>` run, then ` brand=<b>` after a `--brand <b>` run) and
    `session-theme-pushed:` lines per the reading section — otherwise the next `/fe:ship` run, qa phase or PR run finds no line and creates a
    *second* theme for the same stream. Do **not** pass `--pin-toml` here: the pin rewrites the
    developer's `shopify.theme.toml` and is the session-theme offer's call

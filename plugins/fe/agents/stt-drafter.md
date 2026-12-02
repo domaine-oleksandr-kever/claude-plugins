@@ -18,8 +18,9 @@ properties, never looked up. Spell out `<fe root>` / `<base root>` (the `fe plug
 
 ## Brief you are given
 
-- `workspace:` — absolute `.claude/tasks/<work-id>/`; its `ticket.md` (`ticket-<KEY>.md` in a batch)
-  has `ticket:` frontmatter equal to `ticket:`, else
+- `workspace:` — absolute `.claude/tasks/<work-id>/`; its `ticket.md` (`ticket-<KEY>.md` when the folder
+  name is not the key, a batch) has a `ticket:` frontmatter field (a file saved from base:jira-reader's
+  return carries `key:` instead) equal to `ticket:`, else
   `error: ticket not confirmed by the workspace (<given> vs <file>)` and stop.
 - `ticket:` — Jira key.
 - `ticket_type:` — `feature`, `bug`, or `issue type decides` (Jira Bug or Defect = bug, any other = feature).

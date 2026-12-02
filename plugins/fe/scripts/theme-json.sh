@@ -128,7 +128,9 @@
 # (`qa-stores.cjs list --json`, found beside fe's install) plus every store the toml names (the
 # resolved block's, then each `[environments.*]` block's) — and prints
 # `store=<domain> theme=<id> name=<name> role=<ROLE>` for the first store listing it (exit 0), or
-# `error=theme_not_found stores=<n> searched=<handle,…|->` (exit 5). Under auto, a store whose Admin API answers 401/403
+# `error=theme_not_found stores=<n> searched=<handle,…|->[ unreachable=<k>] (<scope>)` (exit 5), where <scope>
+# says which source the candidates came from (--stores, --store, or registry + $SHOPIFY_STORE + toml)
+# and how to name more stores — no other store is guessed. Under auto, a store whose Admin API answers 401/403
 # (an Admin token belongs to one store) is listed once more on the theme CLI. A store whose listing fails is skipped with
 # `note=locate_skipped store=<domain>` and the failure's last line on stderr, counted in
 # `unreachable=<k>` on the not-found line.
@@ -175,8 +177,11 @@
 # and at most FE_THEME_JSON_CLI_WAIT seconds (default 300): a device-code login in its output (an
 # expired or missing CLI session) is stopped on sight and is `error=auth_expired store=<domain>
 # token_source=<env|toml|session>` + the login hint ahead of every other verdict, and a call that
-# outlives the wait is `error=cli_timeout store=<domain> token_source=<…> seconds=<n>`; in the
-# post-push read-back either one is a `note=` line and the outcome is exit 6) · 3 no
+# outlives the wait is `error=cli_timeout store=<domain> token_source=<…> seconds=<n>`; a call that
+# meets "invalid response from authentication service (HTTP 504)" is retried once after a
+# `note=auth_service_504` line, and a second 504 is `error=auth_service_unavailable store=<domain>
+# token_source=<…>` + a hint (transient — not auth_expired); in the
+# post-push read-back each of these is a `note=` line and the outcome is exit 6) · 3 no
 # engine credentials at all (hints name every remedy) · 6 the write reported success but the theme does not serve the
 # payload (read-back mismatch, or the read-back itself failed — state unconfirmed).
 set -euo pipefail
@@ -800,11 +805,30 @@ DEVICE_LOGIN_RE='activate-with-code|device authorization|start the auth process|
 # before any other verdict; a call that outlives the wait is error=cli_timeout. While CLI_SOFT=1 (the
 # post-push read-back) either one is a note= line and a return 1, so verify_applied owns the verdict.
 CLI_SOFT=0
-cli_run() { # cli_run <out-file|-> <err-file> <shopify args…> → the CLI's exit status; exits 5 on either
-  local out="$1" err="$2" pid wd rc=0 flag lead=error
+# A 504 from Shopify's authentication service (the CLI's session/token exchange) is retried once; a
+# second one is error=auth_service_unavailable — transient, not an expired login.
+AUTH_504_RE='invalid response from authentication service \(HTTP 504\)'
+cli_run() { # cli_run <out-file|-> <err-file> <shopify args…> → the CLI's exit status; exits 5 on any verdict above
+  local out="$1" err="$2" rc=0 lead=error
   shift 2
   [ "$CLI_SOFT" -eq 0 ] || lead=note
   [ "$out" != - ] || { out="$(mktemp)"; CLEAN+=("$out"); }
+  cli_run_once "$out" "$err" "$@" || rc=$?
+  grep -qiE "$AUTH_504_RE" "$out" "$err" 2>/dev/null || return "$rc"
+  echo "note=auth_service_504 store=$DOMAIN token_source=$CLI_TOKEN_SOURCE (Shopify's authentication service answered HTTP 504 — retrying once)" >&2
+  sleep 2
+  rc=0; cli_run_once "$out" "$err" "$@" || rc=$?
+  grep -qiE "$AUTH_504_RE" "$out" "$err" 2>/dev/null || return "$rc"
+  echo "$lead=auth_service_unavailable store=$DOMAIN token_source=$CLI_TOKEN_SOURCE (HTTP 504 from Shopify's authentication service, twice)" >&2
+  echo "hint=a transient outage of Shopify's authentication service, not an expired login — wait a minute and re-run, one call at a time; if calls then answer auth_expired, the CLI dropped the session: run \`shopify auth login\`" >&2
+  tail -3 "$err" >&2
+  [ "$CLI_SOFT" -eq 0 ] || return 1
+  exit 5
+}
+cli_run_once() { # cli_run_once <out-file> <err-file> <shopify args…> — one call, the auth_expired / cli_timeout verdicts
+  local out="$1" err="$2" pid wd rc=0 flag lead=error
+  shift 2
+  [ "$CLI_SOFT" -eq 0 ] || lead=note
   flag="$err.timeout"; CLEAN+=("$flag")
   SHOPIFY_FLAG_NO_INPUT=1 shopify "$@" </dev/null >"$out" 2>"$err" &
   pid=$!
@@ -922,11 +946,18 @@ cli_list() {
   fi
 }
 
+# CLI 5.x wraps the listing as {"themes":[…]}; 4.x prints the bare array.
 cli_themes_lines() {
+  local lines
   cli_list
-  printf '%s' "$CLI_LIST" | jq -c \
-    '.[] | {id: ("gid://shopify/OnlineStoreTheme/" + (.id|tostring)), name,
-            role: (if .role == "live" then "MAIN" else (.role|ascii_upcase) end)}' | role_filter
+  lines="$(printf '%s' "$CLI_LIST" | jq -c \
+    '(if type == "array" then .[] else .themes[] end)
+     | {id: ("gid://shopify/OnlineStoreTheme/" + (.id|tostring)), name,
+        role: (if .role == "live" then "MAIN" else (.role|ascii_upcase) end)}' 2>/dev/null)" || {
+    echo "error=cli_list_failed store=$DOMAIN token_source=$CLI_TOKEN_SOURCE (the listing is not a theme array or {\"themes\":[…]})" >&2
+    printf '%.300s\n' "$CLI_LIST" >&2
+    exit 5; }
+  [ -z "$lines" ] || printf '%s\n' "$lines" | role_filter
 }
 
 cli_get() {
@@ -1128,17 +1159,20 @@ toml_stores() {
 # auth), first listing that carries the id wins. Under auto, an Admin API auth rejection (an Admin
 # token is minted for one store) re-runs that store once on the theme CLI.
 locate_theme() {
-  local gid nid list out err cand s key seen=" " n=0 skipped=0 rc hit searched=""
+  local gid nid list out err cand s key seen=" " n=0 skipped=0 rc hit searched="" scope
   gid="$(gid_of "$THEME")"; nid="$(num_of "$THEME")"
   list="$(mktemp)"; out="$(mktemp)"; err="$(mktemp)"; CLEAN+=("$list" "$out" "$err")
   local args=(--engine "$ENGINE")
   [ -n "$ENV_ARG" ]  && args+=(--env "$ENV_ARG")
   [ -n "$APIV_ARG" ] && args+=(--api-version "$APIV_ARG")
   if [ -n "$STORES" ]; then
+    scope="only the --stores list was searched — add the store to --stores"
     printf '%s\n' "$STORES" | tr ',' '\n' > "$list"
   elif [ -n "$STORE_ARG" ]; then
+    scope="only --store was searched — pass --stores <a,b,…> to search more stores"
     printf '%s\n' "$STORE_ARG" > "$list"
   else
+    scope="only stores in base's QA registry, \$SHOPIFY_STORE and the toml were searched — pass --stores <a,b,…> to name more, or register the store with base's qa-stores.cjs set <domain>"
     qa_registry_stores > "$list"
     printf '%s\n' "${SHOPIFY_STORE:-}" >> "$list"
     toml_stores >> "$list"
@@ -1164,8 +1198,7 @@ locate_theme() {
     hit="$(jq -r --arg g "$gid" 'select(.id == $g) | "name=\(.name) role=\(.role)"' "$out" 2>/dev/null | head -1)" || hit=""
     if [ -n "$hit" ]; then echo "store=$s theme=$nid $hit"; return 0; fi
   done < "$list"
-  echo "error=theme_not_found stores=$n searched=${searched:--}$([ "$skipped" -eq 0 ] || printf ' unreachable=%s' "$skipped")"
-  [ "$n" -gt 0 ] || echo "hint=no store to search — pass --stores <a,b>, or register stores with base's qa-stores.cjs set" >&2
+  echo "error=theme_not_found stores=$n searched=${searched:--}$([ "$skipped" -eq 0 ] || printf ' unreachable=%s' "$skipped") ($scope)"
   exit 5
 }
 

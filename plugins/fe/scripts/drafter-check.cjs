@@ -114,8 +114,8 @@ const OLD_FORMAT = /handles are examples|why the bug happened|what was changed|w
 // a catalog handle: a concrete /products|collections|pages|blogs/<handle> path, `e.g.` followed by a path,
 // or `e.g.` followed by a kebab-case word in backticks; the bare `/collections/…` placeholder is no handle,
 // nor is a /pages/<x> whose templates/page.<x>.json|liquid the theme repo ships (a page type, not catalog data),
-// nor Shopify's built-in /collections/all (a page type; /collections/all-foo stays a handle)
-const HANDLE = /\/(?:products|collections|pages|blogs)\/[A-Za-z0-9]|\be\.g\.,?\s*[`'"(]?\/|\be\.g\.,?\s*`[a-z0-9]+(?:-[a-z0-9]+)+`/i;
+// nor Shopify's built-in /collections/all (a page type; /collections/all-foo stays a handle), nor the home path `/`
+const HANDLE = /\/(?:products|collections|pages|blogs)\/[A-Za-z0-9]|\be\.g\.,?\s*[`'"(]?\/(?=[A-Za-z0-9])|\be\.g\.,?\s*`[a-z0-9]+(?:-[a-z0-9]+)+`/i;
 const PAGE_PATH = /\/pages\/([A-Za-z0-9][\w-]*)/gi;
 const ALL_COLLECTION = /\/collections\/all(?![\w-])/gi;
 // the DevTools Network panel; More tools > Network request blocking / Network conditions are drawers with no filter

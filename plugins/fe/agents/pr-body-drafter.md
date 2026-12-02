@@ -21,8 +21,10 @@ context; spell them out in every command.
 
 ## Brief you are given
 
-- `workspace:` — absolute path; `ticket:` — one key, or several for a batch (`ticket-<KEY>.md` each);
-  each ticket file's `ticket:` frontmatter must match, else `error: …` and stop.
+- `workspace:` — absolute path; `ticket:` — one key, or several for a batch. The ticket file is
+  `ticket.md`, or `ticket-<KEY>.md` each when the folder name is not the key (a batch); its `ticket:`
+  frontmatter field (a file saved from base:jira-reader's return carries `key:` instead) must match,
+  else `error: …` and stop.
 - `branch=` / `base=` — base's review-scope lines; `target:` — the PR's base branch.
 - `theme:` — a list, one entry per preview theme, in the order the table shows them; each entry
   `theme_name` (or `-`), `theme_id`, `store`, `preview_url`, `editor_url`, `preview_path` (or `-`) and

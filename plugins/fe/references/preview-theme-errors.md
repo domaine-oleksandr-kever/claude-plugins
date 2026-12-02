@@ -25,8 +25,9 @@ written to `notes.md` — fe's preview-link convention; the theme id alone is ne
 
 - A `create` that returns a theme id this work stream will reuse → record it at once:
   `- <YYYY-MM-DD> session-theme: <id> (<name>) <preview_url>` (`<fe root>/references/session-theme.md`
-  step 4 — the parts you were handed, nothing invented), ending in ` brand=<b>` when the run had
-  `--brand <b>`; every later `refresh` of that id passes the same `--brand <b>`.
+  step 4 — the parts you were handed, nothing invented), then ` store=<s>` when the run had
+  `--store <s>` and, last, ` brand=<b>` when it had `--brand <b>`; every later `refresh` of that id
+  passes the same `--brand <b>`, and a `refresh` with no `--store` reads that `store=` itself.
 - Every `create`/`refresh` onto the session theme appends `- <YYYY-MM-DD> session-theme-pushed: <sha> <id>`
   when it printed `pushed=<sha>`, and `- <YYYY-MM-DD> session-theme-pushed: - <id>` when it did not
   (uncommitted changes rode along). Handing the developer a dev-server start command for that id
@@ -127,6 +128,7 @@ neither `--no-build` nor a `package.json` in the directory gets past it.
 
 re-run with `--reuse` when this run didn't; never delete a theme on
 the store without the developer.
+On a plain `create` it can read `error=theme_limit count=<n> store=<s>` — the push failed with no cause from the CLI while the store listed 100+ themes; it carries `cli_answer=`, `log=` and the stderr tail like `push_code_failed`, and any theme the run created is reaped the same way.
 On `--duplicate-of` it reads `error=theme_limit count=<n>` — the duplicate was refused (or answered no id) while the store lists 100+ themes; `--reuse` does not apply there, so name the themes that could go.
 
 ### `error=settings_drift`
@@ -244,9 +246,11 @@ explicit say-so — `--allow-unverified` does not cover this refusal.
 
 — `error=push_code_failed` (plain `create`),
 `error=push_code_failed_reuse` (`create --reuse`), `error=refresh_push_failed` (`refresh`). Each
-prints the real cause: `log=<path>` to the full `shopify` stderr plus its last 25 lines (usually a
-rejected asset named a few lines above a ruby trace), and `cause=throttled` when the rate limit
-held. **Did anything land?** On the plain `create` the theme this run created is reaped
+prints the real cause: `cli_answer=` (the first 300 chars of what the CLI answered on stdout, or
+`empty`), `log=<path>` to the full `shopify` stderr plus its last 25 lines (usually a
+rejected asset named a few lines above a ruby trace; the host's `<claude-code-hint … />` tag is
+left out, and `(no error text on stderr)` says the CLI wrote nothing else), and `cause=throttled`
+when the rate limit held. **Did anything land?** On the plain `create` the theme this run created is reaped
 (`created_theme=` + `created_theme_deleted=yes`, or `=failed` → that theme is still on the store
 burning a slot); **no `created_theme=` line at all** → the reap could not attribute a theme (an
 unreadable fresh listing, or a concurrent run made the name ambiguous) — check
@@ -281,8 +285,9 @@ kept…`): it still carries the source theme's code — re-push with `refresh --
 - **`error=duplicate_timeout theme=<id>`** + `created_theme=<id>` → the copy exists but was not
   listed ready (present and not `processing`) within `FE_CPT_DUPLICATE_TIMEOUT` (300 s); a large
   theme can take longer. Nothing was pushed — a push while it processes is overwritten when the
-  copy finishes. Wait, then run the `hint=` line (`refresh --theme <id> --store <store>`); never
-  re-run `--duplicate-of` (a second copy).
+  copy finishes. Wait, then run the resume command the line names (`refresh --theme <id> --store
+  <store>`, same `--brand`); never re-run `--duplicate-of` (a second copy). A larger
+  `FE_CPT_DUPLICATE_TIMEOUT` only helps the next copy.
 - **`error=duplicate_reuse_conflict`** → `--duplicate-of` came with `--reuse`; nothing was built or
   pushed. A copy is always a new theme, so `--reuse` does not apply: re-run without it. To push the
   branch into a copy that already exists, `refresh --theme <id> --store <store>` instead.

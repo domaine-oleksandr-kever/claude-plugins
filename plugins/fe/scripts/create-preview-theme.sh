@@ -192,8 +192,9 @@
 #       read falls back to file order (`env=*`) — the pin still refuses, since which block the dev
 #       server resolves is still unknown.
 #   --store <handle|domain>  (every subcommand) — the store to talk to: a myshopify handle,
-#       <handle>.myshopify.com or its https:// URL; default $SHOPIFY_STORE, else the toml's `store =`
-#       (theme-json.sh's flag and precedence). In a toml whose blocks name different stores with
+#       <handle>.myshopify.com or its https:// URL; default $SHOPIFY_STORE, else (refresh only) the
+#       `store=<s>` on the theme's last `session-theme: <id>` line under .claude/tasks, else the toml's
+#       `store =` (theme-json.sh's flag and precedence). In a toml whose blocks name different stores with
 #       none named dev/development it also picks the block naming that store (a store no block
 #       names is still `error=ambiguous_env` there). A store other than
 #       the resolved block's is a FOREIGN store, and the toml's other values do not reach it:
@@ -212,6 +213,9 @@
 #       `--env` naming the block whose store it is makes that store the toml's own — no longer foreign.
 #
 # Output is `key=value` lines on stdout. Errors print `error=<reason>` and exit non-zero.
+# A failed code push prints `cli_answer=<first 300 chars of the CLI's stdout|empty>`, log= and the
+# stderr tail without the host's `<claude-code-hint … />` tag; a plain create whose push failed with
+# no cap wording while the pre-push listing held 100+ themes is `error=theme_limit count=<n>`.
 # Pushes retry on a Shopify `Throttled` answer (pauses: $FE_CPT_THROTTLE_WAITS, default "20 60");
 # a throttle that holds is reported as `cause=throttled`.
 # After the overlay push, `create` pulls the settings patterns back off the target and reports
@@ -304,7 +308,7 @@ MODE="${1:-}"; shift || true
 # token — a preview theme pushed to the production store. The scan mirrors the per-mode grammars
 # (a value-taking flag's value is skipped, so `--name --env` is a name), and the assert after each
 # of those loops is what keeps the two readings from drifting apart.
-CPT_ENV_ARG=""; CPT_PIN_ARG=0; CPT_STORE_ARG=""; CPT_DUP_ARG=""
+CPT_ENV_ARG=""; CPT_PIN_ARG=0; CPT_STORE_ARG=""; CPT_DUP_ARG=""; CPT_THEME_ARG=""
 scan_env_arg() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -312,17 +316,39 @@ scan_env_arg() {
       --store) [ $# -ge 2 ] || return 0; CPT_STORE_ARG="$2"; shift 2 ;;
       --duplicate-of) [ $# -ge 2 ] || return 0; CPT_DUP_ARG="$2"; shift 2 ;;
       --pin-toml) CPT_PIN_ARG=1; shift ;;
-      --theme|--name|--build-script|--ignore-extra|--brand) [ $# -ge 2 ] || return 0; shift 2 ;;
+      --theme) [ $# -ge 2 ] || return 0; CPT_THEME_ARG="$2"; shift 2 ;;
+      --name|--build-script|--ignore-extra|--brand) [ $# -ge 2 ] || return 0; shift 2 ;;
+      [0-9]*) [ -n "$CPT_THEME_ARG" ] || CPT_THEME_ARG="$1"; shift ;;
       *) shift ;;
     esac
   done
 }
 scan_env_arg "$@"
-STORE_OVERRIDE="${CPT_STORE_ARG:-${SHOPIFY_STORE:-}}"
-if [ -n "$CPT_STORE_ARG" ]; then STORE_FROM="--store"; elif [ -n "$STORE_OVERRIDE" ]; then STORE_FROM="\$SHOPIFY_STORE"; else STORE_FROM="the \`store =\` line in $TOML"; fi
+# Every `session-theme: <id>` line the workspaces under the cwd and under the repo root record: a
+# theme kept in a subdirectory runs from there.
+session_theme_lines() { # $1 = theme id
+  local top notes=(.claude/tasks/*/notes.md)
+  top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -z "$top" ] || notes+=("$top"/.claude/tasks/*/notes.md)
+  grep -hsE "session-theme: $1([^0-9]|\$)" "${notes[@]}" 2>/dev/null || true
+}
+# A refresh with no --store and no $SHOPIFY_STORE goes to the store the theme's last
+# `session-theme: <id> … store=<s>` line names: a theme made on another store is not on the toml's.
+CPT_REC_STORE=""
+if [ "$MODE" = refresh ] && [ -z "$CPT_STORE_ARG" ] && [ -z "${SHOPIFY_STORE:-}" ]; then
+  case "$CPT_THEME_ARG" in ''|*[!0-9]*) ;; *)
+    CPT_REC_STORE="$(session_theme_lines "$CPT_THEME_ARG" | tail -1 | grep -oE 'store=[^[:space:]]+' | tail -1 | cut -d= -f2- || true)"
+    [ -z "$CPT_REC_STORE" ] || CPT_REC_STORE="$(store_handle "$CPT_REC_STORE")" || CPT_REC_STORE="" ;;
+  esac
+fi
+STORE_OVERRIDE="${CPT_STORE_ARG:-${SHOPIFY_STORE:-$CPT_REC_STORE}}"
+if [ -n "$CPT_STORE_ARG" ]; then STORE_FROM="--store"
+elif [ -n "${SHOPIFY_STORE:-}" ]; then STORE_FROM="\$SHOPIFY_STORE"
+elif [ -n "$CPT_REC_STORE" ]; then STORE_FROM="the session-theme: $CPT_THEME_ARG line in .claude/tasks/*/notes.md"
+else STORE_FROM="the \`store =\` line in $TOML"; fi
 # an override the caller may not know is in effect (a stale export) must be named in every refusal it causes
 SRC_NOTE="${STORE_OVERRIDE:+ ($STORE_FROM)}"
-[ -n "$CPT_STORE_ARG" ] || SRC_NOTE="${SRC_NOTE:+ (\$SHOPIFY_STORE — unset it if it was exported for another project)}"
+[ "$STORE_FROM" != "\$SHOPIFY_STORE" ] || SRC_NOTE=" (\$SHOPIFY_STORE — unset it if it was exported for another project)"
 # `--env` without `--pin-toml` is refused by the create/refresh loops below, and that refusal is
 # the answer the developer needs — not a config error about a block the run would never use. So
 # that combination resolves the DEFAULT block, tolerating a failure it is about to moot.
@@ -479,14 +505,8 @@ load_theme_list() {
 theme_list_unreadable() { [ "$THEME_LIST_SILENT" -eq 0 ] && [ "$THEME_LIST_OK" -ne 1 ]; }
 # the recorded session theme is the one write target a listing outage may not block (every routine
 # refresh is that id); an id lookup across every workspace under ./.claude/tasks, not the skills'
-# per-stream provenance gate. One grep, no pipe: pipefail could turn a recorded id into "unrecorded"
-# the workspaces under the cwd and under the repo root: a theme kept in a subdirectory runs from there
-session_theme_recorded() {
-  local top notes=(.claude/tasks/*/notes.md)
-  top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
-  [ -z "$top" ] || notes+=("$top"/.claude/tasks/*/notes.md)
-  grep -qsE "session-theme: $1([^0-9]|\$)" "${notes[@]}" 2>/dev/null
-}
+# per-stream provenance gate. No `| grep -q`: pipefail could turn a recorded id into "unrecorded"
+session_theme_recorded() { [ -n "$(session_theme_lines "$1")" ]; }
 theme_name_by_id() { load_theme_list; theme_list_field "$THEME_LIST" "$1" name; }
 theme_role_by_id() { load_theme_list; theme_list_field "$THEME_LIST" "$1" role; }
 theme_found_by_id() { # 0 = the parsed listing contains an object with this id
@@ -613,10 +633,23 @@ push_fail() { # $1 = error code; $2 (create only) = theme name to scan for a thi
   fi
   [ -z "${2:-}" ] || reap_created_orphan "$2"
   [ -z "${3:-}" ] || printf 'theme=%s — the duplicate is kept and still carries the source theme code; re-push with `refresh --theme %s --store %s`\n' "$3" "$3" "$STORE"
+  print_cli_answer "${PUSH_OUT:-}"
   printf 'log=%s\n' "$ERR"
-  printf -- '--- last 25 lines of shopify stderr ---\n'
-  tail -n 25 "$ERR"
+  stderr_tail "$ERR"
   exit 1
+}
+# The CLI may say why only on stdout (--json), so its answer is quoted; C locale: a byte that is not
+# valid UTF-8 must not abort the excerpt.
+print_cli_answer() { # $1 = the CLI's stdout
+  local a; a="$(printf '%s' "$1" | LC_ALL=C tr -s '[:cntrl:]' ' ' | LC_ALL=C cut -c1-300)"
+  printf 'cli_answer=%s\n' "${a:-empty}"
+}
+# The host strips the CLI's `<claude-code-hint … />` tag from what the caller sees, so a log holding
+# only that tag read as an empty block; it is dropped here and an empty remainder is said out loud.
+stderr_tail() { # $1 = stderr log
+  local t; t="$(grep -v '<claude-code-hint' "$1" 2>/dev/null | tail -n 25 || true)"
+  printf -- '--- last 25 lines of shopify stderr ---\n'
+  if [ -n "$t" ]; then printf '%s\n' "$t"; else printf '(no error text on stderr)\n'; fi
 }
 
 # Domaine env files fill an UNSET variable only — a set-but-empty FE_CPT_THROTTLE_WAITS (retrying
@@ -693,7 +726,7 @@ start_settings_pull() {
 }
 
 # first non-blank line, for a stderr whose wording no pattern recognized
-first_line() { grep -v '^[[:space:]]*$' "$1" | head -1 | sed -E 's/^[[:space:]]*//' || true; }
+first_line() { grep -v -e '^[[:space:]]*$' -e '<claude-code-hint' "$1" | head -1 | sed -E 's/^[[:space:]]*//' || true; }
 
 # Report a failed overlay so the caller can act on it, and never leave a theme behind that only this
 # run knows about. Deleting FIRST keeps the cleanup independent of the best-effort cause extraction
@@ -721,8 +754,7 @@ overlay_fail() { # $1 = error code, $2 = target theme, $3 = reused, $4 = stderr 
     printf 'created_theme_deleted=%s\n' "$deleted"
   fi
   printf 'log=%s\n' "$4"
-  printf -- '--- last 25 lines of shopify stderr ---\n'
-  tail -n 25 "$4"
+  stderr_tail "$4"
   exit 1
 }
 
@@ -1120,8 +1152,7 @@ create_duplicate() {
     printf 'error=duplicate_failed source=%s store=%s — `shopify theme duplicate` failed; nothing was pushed\n' "$src_id" "$STORE"
     auth_hint "$ERR"
     printf 'log=%s\n' "$ERR"
-    printf -- '--- last 25 lines of shopify stderr ---\n'
-    tail -n 25 "$ERR"
+    stderr_tail "$ERR"
     exit 1
   fi
   # the CLI exits 0 on a refusal and says why only in {"message","errors","requestId"} on stdout;
@@ -1140,13 +1171,10 @@ create_duplicate() {
   case "$THEME_ID" in ''|*[!0-9]*)
     dup_cap_check "an answer without a numeric theme id" "$src_id"
     printf 'error=duplicate_failed source=%s store=%s — `shopify theme duplicate --json` answered without a numeric theme id or a refusal, so the copy cannot be followed; a theme named "%s" may exist now — check `shopify theme list --store %s`; nothing was pushed\n' "$src_id" "$STORE" "$NAME" "$STORE"
-    # C locale: a byte that is not valid UTF-8 must not abort the excerpt
-    local answer; answer="$(printf '%s' "$PUSH_OUT" | LC_ALL=C tr -s '[:cntrl:]' ' ' | LC_ALL=C cut -c1-300)"
-    printf 'cli_answer=%s\n' "${answer:-empty}"
+    print_cli_answer "$PUSH_OUT"
     auth_hint "$ERR"
     printf 'log=%s\n' "$ERR"
-    printf -- '--- last 25 lines of shopify stderr ---\n'
-    tail -n 25 "$ERR"
+    stderr_tail "$ERR"
     exit 1 ;;
   esac
   rm -f "$ERR"
@@ -1158,7 +1186,7 @@ create_duplicate() {
     reload_theme_list
     dup_ready "$THEME_ID" && break
     if [ $((SECONDS - start)) -ge "$DUP_TIMEOUT" ]; then
-      printf 'error=duplicate_timeout theme=%s source=%s store=%s — the copy was not listed as ready (present, not processing) within %ss; nothing was pushed, the copy was kept\n' "$THEME_ID" "$src_id" "$STORE" "$DUP_TIMEOUT"
+      printf 'error=duplicate_timeout theme=%s source=%s store=%s — the copy was not listed as ready (present, not processing) within %ss; nothing was pushed, the copy was kept; once it is listed ready resume with `refresh --theme %s --store %s%s` (never a second --duplicate-of); FE_CPT_DUPLICATE_TIMEOUT=<seconds> waits longer on the next copy\n' "$THEME_ID" "$src_id" "$STORE" "$DUP_TIMEOUT" "$THEME_ID" "$STORE" "${BRAND_ARG:+ --brand $BRAND_ARG}"
       printf 'created_theme=%s\n' "$THEME_ID"
       printf 'hint=once `shopify theme list --store %s` shows it ready, push the branch with `refresh --theme %s --store %s%s`\n' "$STORE" "$THEME_ID" "$STORE" "${BRAND_ARG:+ --brand $BRAND_ARG}"
       exit 1
@@ -1326,8 +1354,16 @@ case "$MODE" in
       PRE_NAME_IDS="$(theme_ids_by_name "$NAME" | grep '^[0-9][0-9]*$' | tr '\n' ' ' || true)"
       if ! push_retry "$ERR" shopify theme push --store "$STORE" --unpublished --theme "$NAME" --path "$TMP_CODE" "${IGN[@]}" ${EXTRA_IGN[@]+"${EXTRA_IGN[@]}"} --json; then
         # The CLI boxes its cap message ("│  A shop may only have 100 themes  │") — match the sentence, not the box.
-        grep -qiE 'theme limit|maximum number of themes|too many themes|may only have [0-9]+ themes' "$ERR" \
-          && { rm -f "$ERR"; fail "theme_limit — store is at its theme cap (20 non-Plus / 100 Plus). Delete an old theme or re-run with --reuse."; }
+        CAP_RE='theme limit|maximum number of themes|too many themes|may only have [0-9]+ themes'
+        CAP_REUSE=""; [ "$REUSE" -eq 1 ] || CAP_REUSE=", or re-run with --reuse"
+        { grep -qiE "$CAP_RE" "$ERR" || grep -qiE "$CAP_RE" <<<"$PUSH_OUT"; } \
+          && { rm -f "$ERR"; fail "theme_limit — store is at its theme cap (20 non-Plus / 100 Plus); delete an old theme and re-run$CAP_REUSE"; }
+        # The CLI can fail on the cap with no wording at all; the pre-push listing is the evidence.
+        CAP_N="$(num_or_empty "$(theme_count)")"
+        if [ "$THEME_LIST_OK" -eq 1 ] && [ "${CAP_N:-0}" -ge 100 ] \
+           && [ -z "$(first_line "$ERR")" ] && [ -z "${PUSH_OUT//[[:space:]]/}" ]; then
+          push_fail "theme_limit count=$CAP_N store=$STORE — the push failed with no cause from the CLI while the store lists $CAP_N themes, its theme cap (20 non-Plus / 100 Plus); delete an old theme and re-run$CAP_REUSE" "$NAME"
+        fi
         push_fail push_code_failed "$NAME"
       fi
       OUT="$PUSH_OUT"
@@ -1397,6 +1433,7 @@ case "$MODE" in
       TARGET="$POS_ID"
     fi
     [ -n "$TARGET" ] || fail "refresh requires --theme <existing theme id>"
+    [ "$TARGET" = "$CPT_THEME_ARG" ] || fail "arg_scan_mismatch — the pre-scan and the refresh argument loop disagree about the theme id; nothing was changed"
     # same guard as create: --env without --pin-toml would be a silent no-op
     [ "$PIN" -eq 1 ] || [ -z "$PIN_ENV" ] || fail "--env requires --pin-toml"
     sync_pin_env

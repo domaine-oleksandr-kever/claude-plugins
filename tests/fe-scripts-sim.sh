@@ -245,7 +245,9 @@ fi
 # (list, push) are an expired session's device-code login — the link line on stdout, the failure on
 # stderr — ending in exit 0/1; `noinput` (list) is that session under SHOPIFY_FLAG_NO_INPUT (an
 # immediate refusal, exit 1); `devicehang` (list) prints the link and blocks, `hang` (list, pull)
-# blocks silently. TJ_STDIN_LOG receives whatever the CLI could read on stdin. Like the real CLI under
+# blocks silently. `auth504` (list) is the auth service's HTTP 504; `auth504then<v>` is that 504 on the
+# first listing and <v> (`ok`, or any value above) on every later one — TJ_LIST_COUNT (a file) counts
+# the listings and is required for it. TJ_STDIN_LOG receives whatever the CLI could read on stdin. Like the real CLI under
 # SHOPIFY_FLAG_NO_INPUT, push refuses a --path that is not theme-shaped (config, layout, sections,
 # templates: the 3.x and 4.x sets together) and pull one that is neither empty nor theme-shaped.
 [ -z "${TJ_STDIN_LOG:-}" ] || cat > "$TJ_STDIN_LOG"
@@ -262,8 +264,15 @@ tj_not_theme_dir() {
 }
 case "$*" in
   *"theme list"*)
-    case "${TJ_LIST_FAIL:-}" in
-      '') ;;
+    ln=1
+    if [ -n "${TJ_LIST_COUNT:-}" ]; then
+      ln=$(( $(cat "$TJ_LIST_COUNT" 2>/dev/null || echo 0) + 1 )); printf '%s' "$ln" > "$TJ_LIST_COUNT"
+    fi
+    lf="${TJ_LIST_FAIL:-}"
+    case "$lf" in auth504then*) if [ "$ln" -eq 1 ]; then lf=auth504; else lf="${lf#auth504then}"; fi ;; esac
+    case "$lf" in
+      ''|ok) ;;
+      auth504) echo 'Received invalid response from authentication service (HTTP 504).' >&2; exit 1 ;;
       401) printf '%s\n' '╭─ error ───────────────────────────────╮' \
                           '│                                       │' \
                           '│  401 undefined                        │' \
@@ -275,7 +284,7 @@ case "$*" in
       json0) printf '%s\n' '{"error":{"type":"abort","message":"Error: something odd"}}'; exit 0 ;;
       session) echo 'To run this command, log in to Shopify. Run `shopify auth login`.' >&2; exit 1 ;;
       device0|device1) printf '%s\n' "$TJ_DEV_LINK"; echo 'Device authorization failed: Token expired. Please try again.' >&2
-                       exit "${TJ_LIST_FAIL#device}" ;;
+                       exit "${lf#device}" ;;
       noinput) echo 'To run this command, log in to Shopify.'
                echo 'Authorization is required to continue, but the current environment does not support interactive prompts.' >&2; exit 1 ;;
       devicehang) printf '%s\n' "$TJ_DEV_LINK"; sleep 20; exit 0 ;;
@@ -1174,6 +1183,34 @@ rc=0; TJ_LIST_JSON=' ' SHOPIFY_CLI_THEME_TOKEN=fake PATH="$TJSHIM:$PATH" \
 assert T51c-cli-list-empty 5 "$rc" "$E" "error=cli_list_failed"
 rc=0; TJ_LIST_JSON=' ' tj_set_cli "$TV/new.json" >"$O" 2>"$E" || rc=$?
 assert T51d-cli-list-empty-set 5 "$rc" "$E" "error=cli_list_failed"
+# T51e: CLI 5.x wraps the listing as {"themes":[…]} (pretty-printed) — `themes` reads it like the bare array
+TJ_WRAPPED_LIST='{
+  "themes": [
+    {"id": 2, "name": "Dev", "role": "development"},
+    {"id": 3, "name": "Live", "role": "live"}
+  ]
+}'
+rc=0; TJ_LIST_JSON="$TJ_WRAPPED_LIST" SHOPIFY_CLI_THEME_TOKEN=fake PATH="$TJSHIM:$PATH" \
+  "$BASH_BIN" "$TJDIR/theme-json.sh" themes --engine themecli --store test.myshopify.com >"$O" 2>"$E" || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(wc -l < "$O" | tr -d ' ')" = 2 ] \
+   && grep -qx '{"id":"gid://shopify/OnlineStoreTheme/3","name":"Live","role":"MAIN"}' "$O" && ! grep -q '^jq' "$E"; then ok
+else bad T51e-cli-list-wrapped "rc=$rc out=$(head -c 200 "$O") err=$(head -c 200 "$E" | tr '\n' ' ')"; fi
+rc=0; TJ_LIST_JSON="$TJ_WRAPPED_LIST" SHOPIFY_CLI_THEME_TOKEN=fake PATH="$TJSHIM:$PATH" \
+  "$BASH_BIN" "$TJDIR/theme-json.sh" themes --role live --engine themecli --store test.myshopify.com >"$O" 2>"$E" || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(cat "$O")" = '{"id":"gid://shopify/OnlineStoreTheme/3","name":"Live","role":"MAIN"}' ]; then ok
+else bad T51f-cli-list-wrapped-role-live "rc=$rc out=$(head -c 200 "$O") err=$(head -c 200 "$E" | tr '\n' ' ')"; fi
+# T51g: JSON of any other shape is a clean cli_list_failed (store + credential), never a raw jq error
+for shape in '{"foo":1}' '{"themes":null}' '[1]'; do
+  rc=0; TJ_LIST_JSON="$shape" SHOPIFY_CLI_THEME_TOKEN=fake PATH="$TJSHIM:$PATH" \
+    "$BASH_BIN" "$TJDIR/theme-json.sh" themes --engine themecli --store test.myshopify.com >"$O" 2>"$E" || rc=$?
+  if [ "$rc" -eq 5 ] && grep -q '^error=cli_list_failed store=test.myshopify.com token_source=env ' "$E" \
+     && ! grep -q '^jq' "$E" && [ ! -s "$O" ]; then ok
+  else bad "T51g-cli-list-bad-shape $shape" "rc=$rc out=$(head -c 120 "$O") err=$(head -c 200 "$E" | tr '\n' ' ')"; fi
+done
+# T51h: an empty wrapped listing is no themes (exit 0, no output), as an empty array is
+rc=0; TJ_LIST_JSON='{"themes":[]}' SHOPIFY_CLI_THEME_TOKEN=fake PATH="$TJSHIM:$PATH" \
+  "$BASH_BIN" "$TJDIR/theme-json.sh" themes --engine themecli --store test.myshopify.com >"$O" 2>"$E" || rc=$?
+if [ "$rc" -eq 0 ] && [ ! -s "$O" ]; then ok; else bad T51h-cli-list-wrapped-empty "rc=$rc out=$(head -c 120 "$O") err=$(head -c 200 "$E")"; fi
 
 # --- themecli failure diagnostics: every cli_*_failed line names the store and the credential's
 # origin; an auth rejection (the CLI's box-drawing "401 undefined") also names the per-store
@@ -1324,6 +1361,26 @@ assert T60i-noinput-auth-expired 5 "$rc" "$E" "^error=auth_expired store=acme-uk
 if grep -qx 'no_input=1' "$L" && ! grep -q 'no_input=$' "$L" && grep -q '^hint=.*shopify auth login' "$E" \
    && ! grep -q 'cli_list_failed' "$E" && ! grep -q '"ok"' "$O"; then ok
 else bad T60j-noinput-flag-and-hint "log=$(grep -v token "$L" | tr '\n' ';') err=$(tr '\n' ';' < "$E" | head -c 300)"; fi
+# T61: "invalid response from authentication service (HTTP 504)" is retried once. A 504 then a good
+# listing succeeds; two 504s are auth_service_unavailable (transient, never auth_expired or
+# cli_list_failed); a 504 then an expired session is auth_expired with the 504 note ahead of it.
+tj_themes_session() { TOML_PATH="$TT/single.toml" PATH="$TJSHIM:$PATH" "$BASH_BIN" "$TJDIR/theme-json.sh" themes --engine themecli --store acme-uk; }
+rc=0; L="$TMP/tjl61a"; : > "$L"; C61="$TMP/tj61a-lists"; : > "$C61"
+TJ_LIST_FAIL=auth504thenok TJ_LIST_COUNT="$C61" TJ_CLI_LOG="$L" tj_themes_session >"$O" 2>"$E" || rc=$?
+if [ "$rc" -eq 0 ] && grep -q '"name":"Dev"' "$O" && [ "$(grep -c 'argv=theme list' "$L")" = 2 ] \
+   && grep -q '^note=auth_service_504 store=acme-uk.myshopify.com token_source=session ' "$E" && ! grep -q '^error=' "$E"; then ok
+else bad T61a-auth-504-retried "rc=$rc lists=$(grep -c 'argv=theme list' "$L") out=$(head -c 120 "$O") err=$(tr '\n' ';' < "$E" | head -c 300)"; fi
+rc=0; L="$TMP/tjl61b"; : > "$L"
+TJ_LIST_FAIL=auth504 TJ_CLI_LOG="$L" tj_themes_session >"$O" 2>"$E" || rc=$?
+assert T61b-auth-504-twice 5 "$rc" "$E" "^error=auth_service_unavailable store=acme-uk.myshopify.com token_source=session "
+if [ "$(grep -c 'argv=theme list' "$L")" = 2 ] && grep -q '^hint=a transient outage' "$E" \
+   && ! grep -q '^error=auth_expired\|cli_list_failed' "$E" && [ ! -s "$O" ]; then ok
+else bad T61c-auth-504-twice-classified "lists=$(grep -c 'argv=theme list' "$L") err=$(tr '\n' ';' < "$E" | head -c 400)"; fi
+rc=0; C61d="$TMP/tj61d-lists"; : > "$C61d"
+TJ_LIST_FAIL=auth504thennoinput TJ_LIST_COUNT="$C61d" tj_themes_session >"$O" 2>"$E" || rc=$?
+assert T61d-auth-504-then-expired 5 "$rc" "$E" "^error=auth_expired store=acme-uk.myshopify.com token_source=session$"
+if grep -q '^note=auth_service_504 ' "$E" && ! grep -q 'auth_service_unavailable\|cli_list_failed' "$E"; then ok
+else bad T61e-auth-504-note-before-expired "err=$(tr '\n' ';' < "$E" | head -c 400)"; fi
 # T60k: a read-back that hangs after a push that went through is no CLI failure (exit 5) but the
 # unconfirmed-state verdict: note=cli_timeout per attempt, every retry run, error=verify_read_failed, exit 6
 rc=0; C60k="$TMP/tj60k-pulls"; : > "$C60k"; t0=$(date +%s)
@@ -1450,6 +1507,10 @@ J
 printf '{"data":{"themes":{"nodes":[{"id":"gid://shopify/OnlineStoreTheme/11","name":"A Live","role":"MAIN"}]}}}\n' > "$LOC/themes/store-a.myshopify.com"
 printf '{"data":{"themes":{"nodes":[{"id":"gid://shopify/OnlineStoreTheme/22","name":"B Dev","role":"DEVELOPMENT"}]}}}\n' > "$LOC/themes/store-b.myshopify.com"
 printf '{"data":{"themes":{"nodes":[{"id":"gid://shopify/OnlineStoreTheme/33","name":"C Preview","role":"UNPUBLISHED"}]}}}\n' > "$LOC/themes/store-c.myshopify.com"
+# the not-found line's scope tail, per candidate source
+LS_STORES=' (only the --stores list was searched — add the store to --stores)'
+LS_STORE=' (only --store was searched — pass --stores <a,b,…> to search more stores)'
+LS_DEFAULT=" (only stores in base's QA registry, \$SHOPIFY_STORE and the toml were searched — pass --stores <a,b,…> to name more, or register the store with base's qa-stores.cjs set <domain>)"
 tj_locate() { # tj_locate <script> <args…> — the stub runner answers per --store from $LOC/themes
   local sc="$1"; shift
   FAKE_THEMES_DIR="$LOC/themes" TOML_PATH="${LOC_TOML:-$TN}" "$BASH_BIN" "$sc" locate "$@"
@@ -1463,7 +1524,7 @@ if [ "$rc" -eq 0 ] && [ "$(cat "$O")" = 'store=store-a.myshopify.com theme=11 na
 else bad T64b-locate-gid "rc=$rc out=$(head -c 200 "$O")"; fi
 # T64c: --stores replaces the registry; a miss is one stdout line with the count, exit 5
 rc=0; tj_locate "$LOC/repo/fe/scripts/theme-json.sh" 22 --stores store-a,store-a.myshopify.com >"$O" 2>"$E" || rc=$?
-if [ "$rc" -eq 5 ] && [ "$(cat "$O")" = 'error=theme_not_found stores=1 searched=store-a' ]; then ok
+if [ "$rc" -eq 5 ] && [ "$(cat "$O")" = "error=theme_not_found stores=1 searched=store-a$LS_STORES" ]; then ok
 else bad T64c-locate-not-found "rc=$rc out=$(head -c 200 "$O") err=$(head -c 200 "$E" | tr '\n' ' ')"; fi
 # T64d: a store whose listing fails is skipped with a note (never the end of the search), and a
 # URL / upper-case spelling reaches the same store
@@ -1472,7 +1533,7 @@ if [ "$rc" -eq 0 ] && [ "$(cat "$O")" = 'store=store-b.myshopify.com theme=22 na
    && grep -q '^note=locate_skipped store=store-x.myshopify.com rc=5 (.*stub_store_unreachable' "$E"; then ok
 else bad T64d-locate-skips-unreachable "rc=$rc out=$(head -c 200 "$O") err=$(head -c 300 "$E" | tr '\n' ' ')"; fi
 rc=0; tj_locate "$LOC/repo/fe/scripts/theme-json.sh" 99 --stores store-x,store-a >"$O" 2>"$E" || rc=$?
-if [ "$rc" -eq 5 ] && [ "$(cat "$O")" = 'error=theme_not_found stores=2 searched=store-x,store-a unreachable=1' ]; then ok
+if [ "$rc" -eq 5 ] && [ "$(cat "$O")" = "error=theme_not_found stores=2 searched=store-x,store-a unreachable=1$LS_STORES" ]; then ok
 else bad T64e-locate-not-found-unreachable "rc=$rc out=$(head -c 200 "$O")"; fi
 # T64f: the toml's store is a candidate too
 LOC_TOML="$TT/nopw.toml"; printf '[environments.dev]\nstore = "store-c"\n' > "$LOC_TOML"
@@ -1491,12 +1552,12 @@ if [ "$rc" -eq 0 ] && grep -q '^store=store-b.myshopify.com theme=22 ' "$O"; the
 else bad T64g-locate-cache-layout "rc=$rc out=$(head -c 200 "$O") err=$(head -c 240 "$E" | tr '\n' ' ')"; fi
 # T64h: no registry beside fe and no toml store — nothing to search, said on both channels
 rc=0; tj_locate "$TJDIR/theme-json.sh" 22 >"$O" 2>"$E" || rc=$?
-if [ "$rc" -eq 5 ] && [ "$(cat "$O")" = 'error=theme_not_found stores=0 searched=-' ] \
-   && grep -q '^note=locate_no_registry' "$E" && grep -q '^hint=no store to search' "$E"; then ok
+if [ "$rc" -eq 5 ] && [ "$(cat "$O")" = "error=theme_not_found stores=0 searched=-$LS_DEFAULT" ] \
+   && grep -q '^note=locate_no_registry' "$E" && ! grep -q '^hint=' "$E"; then ok
 else bad T64h-locate-no-candidates "rc=$rc out=$(head -c 200 "$O") err=$(head -c 240 "$E" | tr '\n' ' ')"; fi
 # T64m: --store alone searches that one store — the registry (whose store-b holds 22) is not consulted
 rc=0; tj_locate "$LOC/repo/fe/scripts/theme-json.sh" 22 --store store-a >"$O" 2>"$E" || rc=$?
-if [ "$rc" -eq 5 ] && [ "$(cat "$O")" = 'error=theme_not_found stores=1 searched=store-a' ]; then ok
+if [ "$rc" -eq 5 ] && [ "$(cat "$O")" = "error=theme_not_found stores=1 searched=store-a$LS_STORE" ]; then ok
 else bad T64m-locate-one-store "rc=$rc out=$(head -c 200 "$O") err=$(head -c 240 "$E" | tr '\n' ' ')"; fi
 # T64n: no registry — every [environments.*] block's store is searched, even in a file whose blocks
 # name different stores with none named dev (the resolver refuses to pick one; locate needs none)
@@ -1507,7 +1568,7 @@ if [ "$rc" -eq 0 ] && [ "$(cat "$O")" = 'store=store-b.myshopify.com theme=22 na
    && grep -q '^note=locate_no_registry' "$E"; then ok
 else bad T64n-locate-toml-env-stores "rc=$rc out=$(head -c 200 "$O") err=$(head -c 240 "$E" | tr '\n' ' ')"; fi
 rc=0; tj_locate "$TJDIR/theme-json.sh" 99 >"$O" 2>"$E" || rc=$?
-if [ "$rc" -eq 5 ] && [ "$(cat "$O")" = 'error=theme_not_found stores=2 searched=store-a,store-b' ]; then ok
+if [ "$rc" -eq 5 ] && [ "$(cat "$O")" = "error=theme_not_found stores=2 searched=store-a,store-b$LS_DEFAULT" ]; then ok
 else bad T64n2-locate-toml-env-searched "rc=$rc out=$(head -c 200 "$O")"; fi
 unset LOC_TOML
 # T64k: an Admin token another store rejects (401) re-runs that store once on the theme CLI
@@ -2923,7 +2984,10 @@ J
       fi
     fi
     [ "$is_only" -eq 1 ] && [ -n "${FAKE_PUSH_ONLY_FAIL:-}" ] && { printf '%s\n' "$FAKE_PUSH_ONLY_FAIL" >&2; exit 1; }
-    [ "$is_only" -eq 0 ] && [ -n "${FAKE_PUSH_CODE_FAIL:-}" ] && { printf '%s\n' "$FAKE_PUSH_CODE_FAIL" >&2; exit 1; }
+    # FAKE_PUSH_CODE_STDOUT: what the failing CODE push also answers on stdout (--json)
+    [ "$is_only" -eq 0 ] && [ -n "${FAKE_PUSH_CODE_FAIL:-}" ] && {
+      [ -z "${FAKE_PUSH_CODE_STDOUT:-}" ] || printf '%s\n' "$FAKE_PUSH_CODE_STDOUT"
+      printf '%s\n' "$FAKE_PUSH_CODE_FAIL" >&2; exit 1; }
     # CPT_PUSH_PATH_SAVE keeps a copy of the assembled code dir a CODE push received — the script
     # deletes that temp dir on exit, so what it contained is only observable from inside the push
     if [ "$is_only" -eq 0 ] && [ -n "${CPT_PUSH_PATH_SAVE:-}" ]; then
@@ -3243,6 +3307,50 @@ run_cpt "$L" FAKE_PUSH_CODE_FAIL='╭─ error ───────────
 if [ "$rc" -ne 0 ] && grep -q 'error=theme_limit' "$O" && ! grep -q 'push_code_failed' "$O"; then ok
 else bad P9b-theme-limit-boxed "rc=$rc out=$(tr '\n' ';' < "$O")"; fi
 
+# P9c (bug): a failed push whose stderr holds only the host's claude-code-hint tag — the cause the
+# CLI gave on stdout is quoted as cli_answer=, the tag is not the tail, and the run exits 1
+HINT_TAG='<claude-code-hint v="1" type="plugin" value="shopify-ai-toolkit@claude-plugins-official" />'
+rc=0; L="$TMP/cpt9c"; : > "$L"
+run_cpt "$L" FE_CPT_THROTTLE_WAITS="" FAKE_PUSH_CODE_FAIL="$HINT_TAG" FAKE_PUSH_CODE_STDOUT='{"message":"Upload refused","errors":["x"]}' \
+  -- create --name "PREVIEW-I3" --reuse --no-build || rc=$?
+if [ "$rc" -eq 1 ] && grep -qx 'error=push_code_failed' "$O" \
+   && grep -qx 'cli_answer={"message":"Upload refused","errors":\["x"\]}' "$O" \
+   && grep -qx '(no error text on stderr)' "$O" && ! grep -q 'claude-code-hint' "$O"; then ok
+else bad P9c-push-fail-cli-answer "rc=$rc out=$(tr '\n' ';' < "$O")"; fi
+# P9d (bug): the same silent failure on a store whose pre-push listing holds 100 themes is the cap
+CAP_LIST="$(jq -cn '[{"id":111,"name":"[DEV] Kever","role":"development"},{"id":999,"name":"Live Theme","role":"live"}] + [range(1;99) | {id:(5000+.),name:"old \(.)",role:"unpublished"}]')"
+rc=0; L="$TMP/cpt9d"; : > "$L"
+run_cpt "$L" FE_CPT_THROTTLE_WAITS="" FAKE_LIST="$CAP_LIST" FAKE_PUSH_CODE_FAIL="$HINT_TAG" \
+  -- create --name "PREVIEW-I4" --reuse --no-build || rc=$?
+if [ "$rc" -eq 1 ] && grep -q '^error=theme_limit count=100 store=acme-dev — the push failed with no cause from the CLI' "$O" \
+   && grep -qx 'cli_answer=empty' "$O" && ! grep -q 'push_code_failed' "$O" && ! grep -q 'claude-code-hint' "$O" \
+   && grep -q '^error=theme_limit .*delete an old theme and re-run$' "$O" && ! grep -q 'with --reuse' "$O"; then ok
+else bad P9d-push-fail-theme-count "rc=$rc out=$(tr '\n' ';' < "$O")"; fi
+# P9d1: a plain create (no --reuse) at the same count is offered --reuse as the other remedy
+rc=0; L="$TMP/cpt9d1"; : > "$L"
+run_cpt "$L" FE_CPT_THROTTLE_WAITS="" FAKE_LIST="$CAP_LIST" FAKE_PUSH_CODE_FAIL="$HINT_TAG" \
+  -- create --name "PREVIEW-I4" --no-build || rc=$?
+if [ "$rc" -eq 1 ] && grep -q '^error=theme_limit count=100 .*delete an old theme and re-run, or re-run with --reuse$' "$O"; then ok
+else bad P9d1-theme-count-offers-reuse "rc=$rc out=$(tr '\n' ';' < "$O")"; fi
+# P9d2: at the same count a failure the CLI DID explain stays push_code_failed
+rc=0; L="$TMP/cpt9d2"; : > "$L"
+run_cpt "$L" FE_CPT_THROTTLE_WAITS="" FAKE_LIST="$CAP_LIST" FAKE_PUSH_CODE_FAIL='Error: asset rejected' \
+  -- create --name "PREVIEW-I4" --reuse --no-build || rc=$?
+if [ "$rc" -eq 1 ] && grep -qx 'error=push_code_failed' "$O" && ! grep -q 'theme_limit' "$O" && grep -qx 'Error: asset rejected' "$O"; then ok
+else bad P9d2-explained-failure-not-cap "rc=$rc out=$(tr '\n' ';' < "$O")"; fi
+# P9e: the cap sentence on stdout alone short-circuits like the stderr one
+rc=0; L="$TMP/cpt9e"; : > "$L"
+run_cpt "$L" FE_CPT_THROTTLE_WAITS="" FAKE_PUSH_CODE_FAIL="$HINT_TAG" FAKE_PUSH_CODE_STDOUT='{"message":"A shop may only have 100 themes"}' \
+  -- create --name "PREVIEW-I5" --no-build || rc=$?
+if [ "$rc" -eq 1 ] && grep -q '^error=theme_limit — store is at its theme cap.*re-run, or re-run with --reuse$' "$O" && ! grep -q 'push_code_failed' "$O"; then ok
+else bad P9e-theme-limit-stdout "rc=$rc out=$(tr '\n' ';' < "$O")"; fi
+# P9e2: the same cap sentence on a --reuse run never offers --reuse again
+rc=0; L="$TMP/cpt9e2"; : > "$L"
+run_cpt "$L" FE_CPT_THROTTLE_WAITS="" FAKE_PUSH_CODE_FAIL="$HINT_TAG" FAKE_PUSH_CODE_STDOUT='{"message":"A shop may only have 100 themes"}' \
+  -- create --name "PREVIEW-I5" --reuse --no-build || rc=$?
+if [ "$rc" -eq 1 ] && grep -q '^error=theme_limit — store is at its theme cap.*delete an old theme and re-run$' "$O" && ! grep -q 'with --reuse' "$O"; then ok
+else bad P9e2-theme-limit-reuse-run "rc=$rc out=$(tr '\n' ';' < "$O")"; fi
+
 # P10 (pin): refresh onto a non-live theme pushes CODE only and never touches settings
 rc=0; L="$TMP/cpt10"; : > "$L"
 run_cpt "$L" NO=1 -- refresh --theme 555 --no-build || rc=$?
@@ -3334,6 +3442,28 @@ rc=0; L="$TMP/cpt11g"; : > "$L"
 run_cpt_at "$CPTS/theme" "$CPTD/shim:$PATH" "$L" FAKE_LIST_FAIL=1 -- refresh --theme 555 --no-build || rc=$?
 if [ "$rc" -eq 0 ] && grep -q '^theme_id=555$' "$O" && [ "$(cpt_calls 'theme push' "$L")" -eq 1 ]; then ok
 else bad P11g-session-theme-at-repo-root "rc=$rc out=$(head -c 200 "$O" | tr '\n' ' ')"; fi
+
+# P11h (bug): refresh with no --store goes to the store the theme's session-theme: line records,
+# not the toml's; --store and $SHOPIFY_STORE still win; a malformed recorded store is ignored
+mkdir -p "$CPTD/repo/.claude/tasks/ABC-9"
+printf -- '- 2026-11-26 session-theme: 4242 ([ABC-9] LM) store=acme-dev brand=x\n- 2026-11-27 session-theme: 4242 ([ABC-9] LM) store=acme-lm brand=la-mer\n- 2026-11-27 session-theme: 4343 store=bad!store\n' \
+  > "$CPTD/repo/.claude/tasks/ABC-9/notes.md"
+L11H='[{"id":111,"name":"[DEV] Kever","role":"development"},{"id":4242,"name":"[ABC-9] LM","role":"unpublished"},{"id":4343,"name":"x","role":"unpublished"},{"id":999,"name":"Live Theme","role":"live"}]'
+for c in "rec:acme-lm:refresh --theme 4242" "pos:acme-lm:refresh 4242" "flag:acme-dev:refresh --theme 4242 --store acme-dev" \
+         "env:acme-uk:refresh --theme 4242" "bad:acme-dev:refresh --theme 4343"; do
+  tag="${c%%:*}"; rest="${c#*:}"; want="${rest%%:*}"; args="${rest#*:}"
+  ex=(); [ "$tag" != env ] || ex=(SHOPIFY_STORE=acme-uk SHOPIFY_CLI_THEME_TOKEN=shptka_uk)
+  rc=0; L="$TMP/cpt11h-$tag"; : > "$L"
+  run_cpt "$L" FAKE_LIST="$L11H" ${ex[@]+"${ex[@]}"} -- $args --no-build || rc=$?
+  if [ "$rc" -eq 0 ] && grep -qx "store=$want" "$O" && [ "$(cpt_calls "theme push --store $want " "$L")" -eq 1 ]; then ok
+  else bad "P11h-refresh-recorded-store[$tag]" "rc=$rc out=$(head -c 300 "$O" | tr '\n' ' ') calls=$(grep argv= "$L" | tr '\n' ';')"; fi
+done
+# …and a recorded store that does not list the id names where the store came from
+rc=0; L="$TMP/cpt11h-nf"; : > "$L"
+run_cpt "$L" FAKE_LIST='[{"id":111,"name":"[DEV] Kever","role":"development"},{"id":999,"name":"Live Theme","role":"live"}]' -- refresh --theme 4242 --no-build || rc=$?
+if [ "$rc" -eq 1 ] && grep -q '^error=theme_not_found theme=4242 store=acme-lm (the session-theme: 4242 line in \.claude/tasks/\*/notes\.md) — ' "$O"; then ok
+else bad P11h-refresh-recorded-store-not-found "rc=$rc out=$(head -c 300 "$O" | tr '\n' ' ')"; fi
+rm -rf "$CPTD/repo/.claude"
 
 # P12 (pin): a CRLF toml — the quoted value stops at the closing quote and a bare one drops the CR,
 # so the digits assertion cannot turn a Windows-edited config into a hard failure
@@ -5928,7 +6058,7 @@ else bad D2-duplicate-waits-processing "rc=$rc out=$(tr '\n' ';' < "$O") calls=$
 
 # D3: never listed ready within the timeout → duplicate_timeout naming the kept copy, nothing pushed or deleted
 dup_run dup3 FE_CPT_DUPLICATE_TIMEOUT=0 -- --duplicate-of 777 --no-build
-if [ "$rc" -eq 1 ] && grep -q '^error=duplicate_timeout theme=333 source=777 store=elc-us-cl-uat' "$O" \
+if [ "$rc" -eq 1 ] && grep -q '^error=duplicate_timeout theme=333 source=777 store=elc-us-cl-uat .* resume with `refresh --theme 333 --store elc-us-cl-uat` (never a second --duplicate-of); FE_CPT_DUPLICATE_TIMEOUT=<seconds> waits longer on the next copy$' "$O" \
    && grep -q '^created_theme=333$' "$O" && grep -q 'refresh --theme 333 --store elc-us-cl-uat' "$O" \
    && [ "$(cpt_calls 'theme push' "$L")" -eq 0 ] && [ "$(cpt_calls 'theme delete' "$L")" -eq 0 ]; then ok
 else bad D3-duplicate-timeout "rc=$rc out=$(tr '\n' ';' < "$O") calls=$(grep argv= "$L" | tr '\n' ';')"; fi
@@ -6179,6 +6309,11 @@ sed 's|^2\. \*\*Object:\*\* .*|2. **Object:** the product grid on `/collections/
 dc DC8f8-stt-collections-all 0 'result=ok' file stt "$DCD/stt-all.md"
 sed 's|^2\. \*\*Object:\*\* .*|2. **Object:** the product grid on `/collections/all-skincare`.|' "$DCD/stt.md" > "$DCD/stt-allx.md"
 dc DC8f9-stt-collections-all-handle 1 'fail catalog handle in the field' file stt "$DCD/stt-allx.md"
+# DC8f10–DC8f11: the home path `/` after e.g. is a page type; e.g. `/<word>` stays a handle
+sed 's|^2\. \*\*Object:\*\* .*|2. **Object:** the section spacing on any page with the section, e.g. `/`.|' "$DCD/stt.md" > "$DCD/stt-home.md"
+dc DC8f10-stt-home-path 0 'result=ok' file stt "$DCD/stt-home.md"
+sed 's|^2\. \*\*Object:\*\* .*|2. **Object:** the section spacing on any page with the section, e.g. `/silk-foundation`.|' "$DCD/stt.md" > "$DCD/stt-egslash.md"
+dc DC8f11-stt-eg-slash-handle 1 'fail catalog handle in the field' file stt "$DCD/stt-egslash.md"
 # DC8f2–DC8f7: a /pages/<x> is a page type when the theme repo ships templates/page.<x>.json|liquid (cwd or the draft's ancestor)
 DCT="$DCD/theme"; mkdir -p "$DCT/templates" "$DCT/.claude/tasks/K-1" "$DCD/notheme"
 : > "$DCT/templates/page.styleguide.json"
