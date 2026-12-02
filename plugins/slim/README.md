@@ -38,7 +38,7 @@ slim is a Claude Code hooks module (mods) and nothing else. Other hosts do not r
 runs as a classic hook. The hooks run wherever the plugin loads. The drawing (the ToolResult line,
 the ToolGroup suffix and the toast) shows in the terminal and the desktop app.
 
-Current release: **slim v0.17.7**.
+Current release: **slim v0.17.8**.
 
 ## Install
 
@@ -280,7 +280,14 @@ hides runs of unchanged context first (a `git log -p` commit message is never re
 it is still over budget, slim keeps lines in this order: commit lines with their subjects, the
 `diff --git` lines, the other file headers and commit text, then changed lines from the head and
 the tail. A big `git log -p` shows its commit list first, and a many-file diff shows its file list
-first. The output never exceeds the budget.
+first. The output never exceeds the budget. A diff window that hid lines ends with a note naming the
+whole diff and how to read the hidden hunks:
+`slim: <N> of <M> diff lines hidden — the whole diff is <file>; Read it with offset/limit (line N there is line N of the diff) for the hidden hunks`.
+On WebFetch the fetch's `prompt` steers the window: when the head and tail would hide the lines that
+match its words (four characters or more, question words such as `what` or `page` left out, a word on
+more than a quarter of the lines ignored), slim keeps a short head, the run of lines with the most
+matches (at most half the budget) and a tail in what is left, one marker per hidden stretch. A prompt
+with no match leaves the head-and-tail window as it was.
 The budgets are 4,096 B for a Bash output the host saved to a file, 8,192 B for Grep, and 12,288 B
 otherwise. slim never windows MCP results.
 
@@ -363,7 +370,11 @@ for one fact.
   beside stderr, slim passes the answer through (`egress-cap`). Past that limit, the host would save
   slim's own answer to a file and show the model a 2 KB preview of it.
 - **passthrough** — everything else, with a reason (`plain-gate`, `read-guard`, `no-gain`,
-  `non-json`, `budget-exceeded`, …).
+  `non-json`, `budget-exceeded`, …). A compressed answer that saves less than 10% of the result,
+  stats line and handle included, passes through whole (`thin-gain`): a few percent is not worth a
+  dropped row. The floor does not apply where the whole result is not the alternative: an MCP text
+  over the stub threshold (32,768 B, it would be stubbed), a Bash output the host saved to a file, a
+  Read cut at the host's token cap, an MCP result behind the host's overflow notice.
 
 A result over the platform limit arrives in one of two forms: the host's own "exceeds maximum
 allowed tokens … saved to `<file>`" notice (MCP), or a `persistedOutputPath` (Bash). slim reads the
@@ -504,10 +515,12 @@ source into context:
   the failure opens with one line:
   `URL lookups need a WebFetch verdict here — use WebSearch or ask the user to allow WebFetch`. It
   then leaves out the usual "use WebFetch, Read or Bash" advice.
-  `url` needs the session's WebFetch tool. In a session or agent without it (WebFetch deferred in a
-  subagent, a host that ships a web-fetch agent instead), the failure opens with
-  `URL lookups need the WebFetch tool, which this session does not have — use WebSearch, a web-fetch
-  subagent where the session has one, or Bash curl` and leaves out that advice too.
+  From a subagent slim makes the WebFetch call as that agent's own (`$.agent.call` with its id), so
+  the subagent's WebFetch counts, deferred or not; from the main conversation it calls the session's.
+  Where the caller has no WebFetch (a main conversation whose tool pool leaves it out, a host that
+  ships a web-fetch agent instead), the failure opens with
+  `URL lookups need the WebFetch tool, which you do not have here — use WebSearch, a subagent that
+  has WebFetch, or Bash curl` and leaves out that advice too.
 - `path`: slim first reads one line through Read, so every PreToolUse hook rules on the path. The
   core then distills the file that Read actually opened, so it obeys a hook that rewrote the path. It
   asks a small model once.

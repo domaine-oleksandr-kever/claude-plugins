@@ -20,8 +20,8 @@ const { spans, jsonBlobs } = require('./spans.cjs');
  *
  * @typedef {object} Input
  * @property {string|Buffer|object} data      the payload; an object is serialized with JSON.stringify
- * @property {{mime?: string, filename?: string, source?: string, variables?: object}} [hint]  detection never reads it;
- *   figma-nodes reads `variables` and `filename`
+ * @property {{mime?: string, filename?: string, source?: string, variables?: object, focus?: string}} [hint]  detection never reads it;
+ *   figma-nodes reads `variables` and `filename`; text reads `focus` (a question about the text)
  *
  * @typedef {object} Options
  * @property {number|null} [budgetBytes=null]  text window budget (null → 12288); clips html output when set

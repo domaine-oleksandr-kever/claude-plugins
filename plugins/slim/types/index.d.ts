@@ -72,6 +72,8 @@ declare module 'claude-code' {
       seen: StateFamily<true | null>
       /** One member per big image the guard denied a Read of this session (keyed by a hash of session id and path): the next Read passes. */
       imageDenied: StateFamily<true | null>
+      /** One member per image copy view wrote this session after its placeholder Write (keyed by a hash of session id and copy path). */
+      placed: StateFamily<true | null>
       /** The session id whose start line slim wrote, so a repeated session.start writes none. */
       started: string | null
     }

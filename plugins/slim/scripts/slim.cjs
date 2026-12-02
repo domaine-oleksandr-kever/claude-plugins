@@ -64,6 +64,8 @@ const DISTILL_BUDGET = 49152;
 
 const utf8 = (s) => Buffer.byteLength(s, 'utf8');
 const { bytesOf, pctOf } = emit;
+// A lossy answer that saves less than MIN_GAIN of what the model would see whole is not worth its cuts.
+const thinGain = (bytesOut, bytesIn) => bytesOut > bytesIn * (1 - require('./engines/util.cjs').MIN_GAIN);
 
 // Files this run created: the output cap and a caught throw discard the answer that named them.
 let created = [];
@@ -481,6 +483,10 @@ function runMcp(input, base) {
   if (built === null) return pass('transform-error', bytesIn);
   // The gain gates upstream measure the block before the handle; a thin win can come out net bigger.
   if (built.bytes >= bytesIn) return pass('marker-overhead', bytesIn, { stages: slimmed.stages });
+  // A payload over the stub limit was fitted under it instead of stubbed: any gain there beats the stub.
+  const whole = payloadOf(result);
+  const fitted = stubOn && whole !== null && whole.bytes > stubLimit;
+  if (!hostFile && !fitted && thinGain(built.bytes, bytesIn)) return pass('thin-gain', bytesIn, { stages: slimmed.stages });
   if (!writeParts(parts, emittedStrings(built.value), spills)) return pass('spill-write-failure', bytesIn);
   return replace('compressed', hostFile ? 'mod-expand' : null, built, bytesIn, x({ stages: slimmed.stages, spill: full.path, engine: engineOf(slimmed) }));
 }
@@ -525,7 +531,7 @@ function slimChannelText(channel, text, opts) {
   const gate = ch.structuredGate(channel, engine, opts.plainBytes);
   if (gate !== null && bytes <= gate) return { pass: 'size-gate' };
   // Output over the egress cap is stubbed, so an engine that can fit is asked to fit under it first.
-  const run = (e) => compress({ data: text }, engineOptions(opts.deadline, {
+  const run = (e) => compress({ data: text, ...(opts.focus ? { hint: { focus: opts.focus } } : {}) }, engineOptions(opts.deadline, {
     engine: e, budgetBytes: opts.window, plainBytes: ch.plainGate(channel, opts.plainBytes),
     targetBytes: flags(e).fit ? opts.egress || null : null,
   }));
@@ -533,7 +539,7 @@ function slimChannelText(channel, text, opts) {
   // A node tree its depth fold cannot fit would pass through raw; the JSON route can still fit it or stub it.
   if (r.decision === 'compressed' && r.engine === 'figma-nodes' && utf8(r.text) > (opts.egress || Infinity)) r = run('json');
   if (r.decision !== 'compressed') return { pass: r.reason || 'no-gain', format: r.format, engine };
-  return { out: r.text, engine: r.engine, stages: r.stats.stages, parts: r.parts || [], window: r.window, ext: flags(r.engine).ext };
+  return { out: r.text, engine: r.engine, stages: r.stats.stages, parts: r.parts || [], window: r.window, ext: flags(r.engine).ext, diff: sniffed.reason === 'diff' };
 }
 
 function runChannel(input, base) {
@@ -563,7 +569,8 @@ function runChannel(input, base) {
   // The host counts the characters (.length) of stdout and stderr together; past its limit it would
   // save slim's own answer to a file and show only a preview of it.
   const stderrChars = String(rec.stderr || '').length;
-  const opts = { command, plainBytes, deadline, window, egress: inline === null ? ch.EGRESS[channel] : ch.bashEgress(inline - stderrChars) };
+  const focus = channel === 'webfetch' && typeof ti.prompt === 'string' ? ti.prompt : null;
+  const opts = { command, plainBytes, deadline, window, focus, egress: inline === null ? ch.EGRESS[channel] : ch.bashEgress(inline - stderrChars) };
 
   if (ex.items) return runItems(input, base, ex, opts, spills, pass);
 
@@ -594,10 +601,11 @@ function runChannel(input, base) {
   const egress = opts.egress;
   const hint = channel === 'bash' && s.engine === 'html' && env.hintOn() && ch.FETCH_CMD.test(command) ? emit.hintLine(command, cwdOf(input)) : null;
   const note = channel === 'read' || channel === 'attachment' ? emit.readNote() : null;
-  const extras = [note, hint].filter(Boolean).map((l) => `\n\n${l}`).join('');
   const original = hostFile ? { path: hostFile } : keep(spill.writeOriginal(text, s.ext));
   if (!original) return pass('spill-write-failure', bytesIn);
   if (!hostFile) spills.push(original.path);
+  const diffNote = s.diff && s.window && s.window.lines_hidden > 0 ? emit.diffNote(s.window, original.path) : null;
+  const extras = [note, diffNote, hint].filter(Boolean).map((l) => `\n\n${l}`).join('');
   const reason = hostFile ? 'mod-expand' : null;
 
   const persistedByHost = (value) => inline !== null && value.length + stderrChars >= inline;
@@ -614,6 +622,9 @@ function runChannel(input, base) {
   if (utf8(s.out) > egress) return capped();
   const built = emit.withStats((stats) => `${s.out}${extras}${emit.tail(stats, original.path)}`, 'compressed', bytesIn, utf8);
   if (built.bytes >= bytesIn) return pass('marker-overhead', bytesIn);
+  // A persisted Bash output or a token-capped Read was never seen whole: passing it through shows less.
+  const seenWhole = !hostFile && !(channel === 'read' && rec.file.truncatedByTokenCap);
+  if (seenWhole && thinGain(built.bytes, bytesIn)) return pass('thin-gain', bytesIn, { stages: s.stages });
   if (persistedByHost(built.value)) return capped();
   if (!writeParts(s.parts, [built.value], spills)) return pass('spill-write-failure', bytesIn);
   return {
@@ -638,7 +649,7 @@ function runItems(input, base, ex, opts, spills, pass) {
     spills.push(original.path);
     const itemIn = utf8(item.text);
     const built = emit.withStats((stats) => `${s.out}${emit.tail(stats, original.path)}`, 'compressed', itemIn, utf8);
-    if (built.bytes >= itemIn) continue;
+    if (thinGain(built.bytes, itemIn)) continue;
     outs.push([item.index, built.value, built.line]);
     bytesOut += built.bytes - itemIn;
     if (!main) { main = original.path; window = s.window; }

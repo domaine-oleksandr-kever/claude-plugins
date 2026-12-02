@@ -117,7 +117,9 @@ flowchart TD
   K -- compressed --> N[spill.cjs writes original + parts<br/>emit.cjs appends stats line + handle<br/>channels.cjs puts text back in the record]
   N --> O{bytes_out ≥ bytes_in?}
   O -- yes --> Z4[passthrough marker-overhead]
-  O -- no --> P[stdout: decision · result · figure · record]
+  O -- no --> O2{saves under 10%<br/>of a result seen whole,<br/>MCP text at most 32 KB?}
+  O2 -- yes --> Z5[passthrough thin-gain]
+  O2 -- no --> P[stdout: decision · result · figure · record]
   M --> P
   P --> Q[intake.ts replaces the tool result]
   Q --> R1[model reads the compressed result]
@@ -301,7 +303,10 @@ every request.
               │                reuse: true (writes nothing; cached or not-reused); not-reused → Read it
               │                (a video's 001.jpg only beside a .slim-frames marker, else out-taken) and
               │                the Write once more; a binary refusal comes after the decider allowed → the
-              │                core; one $.ui.ask Yes/No only for a Read ask on a non-image
+              │                core; an image copy this session placed (state slim.placed) that the Write
+              │                still refuses → the core with drop_stale: true (removes it when no newer
+              │                than the input) and the Write on the empty path;
+              │                one $.ui.ask Yes/No only for a Read ask on a non-image
               │                (an image already named <stem>.1568.jpg is its own output: no Write check)
               │
               └─ command ─▶ $.tool.call('Bash', { command })     (a host-persisted output → host_path)

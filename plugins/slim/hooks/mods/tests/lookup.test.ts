@@ -82,6 +82,11 @@ function world(on: On, o: Opts = {}) {
     w.calls.push(e)
     return (o.below ? o.below(e) : { result: { stdout: 'out', stderr: '', interrupted: false }, text: 'out' }) as any
   })
+  on('agent.call', async (_$, e) => {
+    const c = { tool: e.tool, ...e.input, agentId: e.agentId, via: 'agent.call' }
+    w.calls.push(c)
+    return { value: (o.below ? o.below(c) : { result: {}, text: '' }) } as any
+  })
   on('tool.describe', async (_$, e) => (e.isDeferred ? { description: e.description, isDeferred: true } : { description: e.description }))
   on('session.start', async (_$, e) => ({ cwd: e.cwd }))
   return w
@@ -99,8 +104,8 @@ describe('L1 registration', () => {
     ])
   })
 
-  test('the description says url mode goes through the session\'s WebFetch tool and fails without one', () => {
-    expect(LOOKUP_DESC).toContain('the session\'s WebFetch tool (url fails in a session or agent without one)')
+  test('the description says url mode goes through the caller\'s own WebFetch, a subagent\'s included', () => {
+    expect(LOOKUP_DESC).toContain('your own WebFetch tool, a subagent\'s included (url fails where you have none)')
   })
 
   test('SLIM_LOOKUP=0: lookup not registered (view still is)', async ($, on) => {
@@ -115,7 +120,7 @@ describe('L2 url', () => {
     const w = world(on, { below: () => ({ result: { bytes: 1, code: 200, codeText: 'OK', result: 'It loads the widget.', durationMs: 1, url: URL }, text: 'It loads the widget.' }) })
     const text = await lookup($, { url: URL, question: 'widget?' })
     expect(text).toBe(`${HEADER}\nIt loads the widget.`)
-    expect(w.calls.map(c => [c.tool, c.url, c.prompt])).toEqual([['WebFetch', URL, webFetchPrompt('widget?')]])
+    expect(w.calls.map(c => [c.via, c.tool, c.url, c.prompt])).toEqual([[undefined, 'WebFetch', URL, webFetchPrompt('widget?')]])
     expect([w.fetches, w.asks, w.distill]).toEqual([[], [], []])
     expect(w.records[0]).toMatchObject({ decision: 'answered', rung: 'webfetch', model: 'webfetch', tokens: null })
     expect((await events($)).map(e => e.text)).toEqual(['lookup: widget? · webfetch · no tokens'])
@@ -133,11 +138,19 @@ describe('L2 url', () => {
     expect(await lookup($, { url: URL, question: 'q?' })).toBe(`${NO_VERDICT_HINT}\nlookup failed: ${reason}`)
   })
 
-  test('no WebFetch tool in this session (the host\'s rejection): the hint above the reason, no WebFetch advice', () => {
-    const reason = 'WebFetch failed: slim: $.tool.call: no tool named "WebFetch" in this session'
-    const text = urlFailureText(reason)
+  test('from a subagent: WebFetch is that agent\'s own call, so its loaded deferred WebFetch answers', async ($, on) => {
+    const w = world(on, { below: c => (c.agentId === 'agent-3' ? { result: { result: 'Connect to MCP servers' }, text: 'x' } : { deny: '$.agent.call: that agent has no tool named "WebFetch"' }) })
+    expect(String((await $.tool.call({ tool: LOOKUP, url: URL, question: 'title?', agentId: 'agent-3' } as any)).result)).toBe(`${HEADER}\nConnect to MCP servers`)
+    expect(w.calls.map(c => [c.via, c.tool, c.agentId])).toEqual([['agent.call', 'WebFetch', 'agent-3']])
+  })
+
+  test('no WebFetch tool for the caller (the host\'s deny): the hint above the reason, no WebFetch advice', async ($, on) => {
+    const reason = '$.agent.call: that agent has no tool named "WebFetch"'
+    world(on, { below: () => ({ deny: reason }) })
+    const text = String((await $.tool.call({ tool: LOOKUP, url: URL, question: 'q?', agentId: 'agent-3' } as any)).result)
     expect(text).toBe(`${NO_WEBFETCH_HINT}\nlookup failed: ${reason}`)
     expect(text).not.toContain('use WebFetch(url, prompt)')
+    expect(urlFailureText('WebFetch failed: slim: $.tool.call: no tool named "WebFetch" in this session')).toContain(NO_WEBFETCH_HINT)
   })
 
   test('a WebFetch call rejected for another reason: the usual failure', async ($, on) => {

@@ -465,6 +465,35 @@ function ecRows() {
 }
 const EC = ecRows();
 
+// EW — the text window's hint.focus: the section a question names is kept when head and tail would hide it.
+{
+  const L = [];
+  for (let s = 0; s < 60; s++) {
+    L.push(`## Section ${s}: ${s === 23 ? 'Rate limits and quotas' : s === 0 ? 'Introduction' : `General topic ${s}`}`);
+    for (let i = 0; i < 22; i++) L.push(s === 23 ? `Requests per minute for tier ${i} are capped by the rate limiter at ${i * 100}.` : `Paragraph ${s}.${i} lorem ipsum dolor sit amet.`);
+  }
+  const DOC = L.join('\n');
+  const opt = { ...O, engine: 'text', plainBytes: 8192, budgetBytes: 12288 };
+  const plain = compress({ data: DOC }, opt);
+  const f = compress({ data: DOC, hint: { focus: 'What are the rate limits per tier?' } }, opt);
+  check('EW-plain-hides-section', plain.decision === 'compressed' && !plain.text.includes('Rate limits and quotas'), plain.text.slice(0, 80));
+  check('EW-focus-keeps-section', f.decision === 'compressed' && f.text.includes('## Section 23: Rate limits and quotas') && f.text.includes('tier 21 are capped'), f.text.slice(0, 80));
+  check('EW-focus-budget', bytes(f.text) <= 12288, String(bytes(f.text)));
+  check('EW-focus-head-tail', f.text.startsWith(L[0]) && f.text.endsWith(L[L.length - 1]), f.text.slice(-80));
+  const marks = f.text.split('\n').filter((l) => l.startsWith('[slim: '));
+  const hid = marks.reduce((n, m) => n + Number(m.match(/^\[slim: ([\d,]+) of/)[1].replace(/,/g, '')), 0);
+  eq('EW-focus-counts', [marks.length, hid, f.window.lines_hidden, f.text.split('\n').length - marks.length + hid], [2, hid, hid, L.length]);
+  check('EW-focus-lines-verbatim', f.text.split('\n').filter((l) => !l.startsWith('[slim: ')).every((l) => L.includes(l)), 'a line was rewritten');
+  for (const [name, focus] of [['none', undefined], ['no-match', 'zebra giraffe'], ['stopwords', 'Summarize the page content'], ['common', 'lorem paragraph']]) {
+    const x = compress({ data: DOC, ...(focus ? { hint: { focus } } : {}) }, opt);
+    check(`EW-unfocused-${name}`, x.text === plain.text, x.text.slice(0, 80));
+  }
+  const head = compress({ data: DOC, hint: { focus: 'Introduction?' } }, opt);
+  check('EW-focus-in-head-unchanged', head.text === plain.text, head.text.slice(0, 80));
+  const d = compress({ data: DIFF, hint: { focus: 'anything at all' } }, opt);
+  check('EW-diff-ignores-focus', d.text === compress({ data: DIFF }, opt).text, d.engine);
+}
+
 // ET — targetBytes: the trim and fit stages on a crushed body still above the target
 {
   const JN = fx('jql-nodes-ELC.json');

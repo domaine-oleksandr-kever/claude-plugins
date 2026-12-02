@@ -198,12 +198,30 @@ let F1_OUT = null;
 }
 {
   const T = newT();
-  // Figma get_metadata is XML: the xml engine drops the closing tags, every node id stays.
+  // Figma get_metadata is XML: the xml engine drops the closing tags, every node id stays. This one saves
+  // under 10%, so the result passes through whole (thin-gain) and leaves no spill behind.
   const a = call('F5', T, envelope(T, [{ type: 'text', text: F5 }]));
-  eq('F5-decision', [a.decision, a.record.engine], ['compressed', 'xml']);
+  eq('F5-decision', [a.decision, a.reason, a.record.engine], ['passthrough', 'thin-gain', null]);
+  check('F5-no-spill', mcpSpills(`${T}/spill`).length === 0, readdirSync(`${T}/spill`).join(','));
   const ids = [...F5.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]);
-  const out = ((a.result || [])[0] || {}).text || '';
-  check('F5-every-id', ids.length > 40 && ids.every((id) => out.includes(`id="${id}"`)), `${ids.length} ids`);
+  const x = createRequire(import.meta.url)(path.join(SCRIPTS, 'engines/index.cjs')).compress({ data: F5 }, { engine: 'xml' });
+  check('F5-every-id', x.decision === 'compressed' && ids.length > 40 && ids.every((id) => x.text.includes(`id="${id}"`)), `${ids.length} ids`);
+  // Over the stub limit the alternative is a stub, not the whole result: any gain is kept.
+  const ls = F5.trimEnd().split('\n');
+  const copy = (k) => ls.slice(1, -1).map((l) => l.replace(/id="(\d+):(\d+)"/g, (_, p, n) => `id="${p}:${Number(n) + k * 100000}"`));
+  const BIG = [ls[0], ...[0, 1, 2, 3, 4, 5].flatMap(copy), ...copy(9).slice(0, 20), ls[ls.length - 1]].join('\n');
+  const b = call('F5-big', T, envelope(T, [{ type: 'text', text: BIG }]));
+  eq('F5-big-decision', [b.decision, b.reason, b.record.engine], ['compressed', null, 'xml']);
+  check('F5-big-size', bytes(BIG) > 32768, String(bytes(BIG)));
+  const sm = call('F5-small', T, envelope(T, [{ type: 'text', text: [ls[0], ...[0, 1, 2, 3, 4].flatMap(copy), ls[ls.length - 1]].join('\n') }]));
+  eq('F5-small-decision', [sm.decision, sm.reason], ['passthrough', 'thin-gain']);
+}
+// A Bash JSON output that only loses its indentation saves under 10%: it passes through whole.
+{
+  const T = newT();
+  const rows = Array.from({ length: 40 }, (_, i) => ({ id: i, title: `Issue ${i} ${'lorem ipsum dolor sit amet '.repeat(3)}${i}`, body: `unique text ${i} `.repeat(12) }));
+  const a = call('TG-bash', T, chEnv(T, 'bash', 'Bash', { command: 'cat rows.json' }, { stdout: JSON.stringify(rows, null, 1), stderr: '', interrupted: false, isImage: false }));
+  eq('TG-bash-decision', [a.decision, a.reason], ['passthrough', 'thin-gain']);
 }
 {
   const T = newT();
@@ -599,6 +617,8 @@ function chEnv(T, channel, tool, toolInput, response, extra = {}) {
   return envelope(T, response, { channel, tool, tool_input: toolInput, ...extra });
 }
 const bodyOf = (s) => String(s).split('\n\nslim: compressed ')[0];
+// The window alone: a diff window's note line ends it too.
+const windowOf = (s) => bodyOf(s).split(/\n\nslim: [\d,]+ of [\d,]+ diff lines hidden/)[0];
 const ORDERS = (n) => spawnSync('node', [path.join(ROOT, 'plugins/slim/evals/_shared/make-orders.cjs'), String(n)], { encoding: 'utf8' }).stdout;
 const PAGE = readFileSync(path.join(FIX, 'page.html'), 'utf8');
 const APPLOG = readFileSync(path.join(FIX, 'app.log'), 'utf8');
@@ -638,7 +658,7 @@ const BASH = (stdout, extra = {}) => ({ stdout, stderr: '', interrupted: false, 
   eq('Cb3-diff-untouched', [d.decision, d.reason], ['passthrough', 'plain-gate']);
   const d8 = call('Cb3-8k', T, chEnv(T, 'bash', 'Bash', { command: 'git diff main' }, BASH(DIFF)), { SLIM_PLAIN_BYTES: '8192' });
   const dl = DIFF.split('\n');
-  check('Cb3-8k-window-only', d8.record.engine === 'text' && bodyOf(d8.result.stdout).split('\n').filter((l) => !l.startsWith('[slim: ')).every((l) => dl.includes(l)), d8.record.engine);
+  check('Cb3-8k-window-only', d8.record.engine === 'text' && windowOf(d8.result.stdout).split('\n').filter((l) => !l.startsWith('[slim: ')).every((l) => dl.includes(l)), d8.record.engine);
 
   const go = hostFile(T, 'b0.txt', GO_TEST);
   const g = call('Cb4', T, chEnv(T, 'bash', 'Bash', { command: 'go test ./...' }, BASH(GO_TEST.slice(0, 2048), { persistedOutputPath: go, persistedOutputSize: bytes(GO_TEST) })));
@@ -675,11 +695,16 @@ const BASH = (stdout, extra = {}) => ({ stdout, stderr: '', interrupted: false, 
     `--- a/sections/file-${f}.liquid`, `+++ b/sections/file-${f}.liquid`, '@@ -1,9 +1,9 @@', ...Array.from({ length: 4 }, (_, i) => ` {%- assign ctx_${i} = settings.block_${i} -%}`),
     `-  {%- render 'card', size: ${f} -%}`, `+  {%- render 'card', size: ${f + 1} -%}`, ...Array.from({ length: 4 }, (_, i) => ` {%- assign end_${i} = settings.block_${i} -%}`)].join('\n')).join('\n');
   const dp = call('Cb6-diff40', T, chEnv(T, 'bash', 'Bash', { command: 'git diff main' }, BASH(diff40.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b4.txt', diff40), persistedOutputSize: bytes(diff40) })));
-  const dpl = bodyOf((dp.result || {}).stdout || '').split('\n');
+  const dpl = windowOf((dp.result || {}).stdout || '').split('\n');
   const dpHidden = dpl.filter((l) => / lines hidden \(/.test(l)).reduce((n, m) => n + Number(m.match(/^\[slim: ([\d,]+) of/)[1].replace(/,/g, '')), 0);
   const dpDiffs = diff40.split('\n').filter((l) => l.startsWith('diff --git ')).filter((l) => dpl.includes(l));
   eq('Cb6-persisted-diff-40-files', [dp.decision, dp.record.engine, dpDiffs.length >= 20 && dpDiffs.every((l, i) => l === `diff --git a/sections/file-${i}.liquid b/sections/file-${i}.liquid`),
     dpHidden + dpl.filter((l) => !l.startsWith('[slim: ')).length, dp.record.window && dp.record.window.lines_hidden === dpHidden], ['compressed', 'text', true, 600, true]);
+  // The window names where the hidden hunks are: the host file, at the diff's own line numbers.
+  const dpNote = `\n\nslim: ${dpHidden} of 600 diff lines hidden — the whole diff is ${realpathSync(path.join(HOST(T), 'b4.txt'))}; Read it with offset/limit (line N there is line N of the diff) for the hidden hunks\n\nslim: compressed `;
+  check('Cb6-persisted-diff-note', ((dp.result || {}).stdout || '').includes(dpNote), ((dp.result || {}).stdout || '').slice(-500));
+  check('Cb3-8k-diff-note', d8.result.stdout.includes(`diff lines hidden — the whole diff is ${handleOf(d8.result.stdout)}; Read it with offset/limit`), d8.result.stdout.slice(-400));
+  check('Cb4-no-diff-note', !gs.includes('diff lines hidden'), gs.slice(-300));
   for (const cmd of ['cat src/http/page.html', 'cat docs/https-setup.html', 'cat ~/work/http-server/public/index.html']) {
     const x = call('Cb6-path-word', T, chEnv(T, 'bash', 'Bash', { command: cmd }, persistedPage));
     check(`Cb6-path-word-${cmd}`, x.record.engine !== 'html', `${x.decision} ${x.record.engine}`);
@@ -884,6 +909,17 @@ const BASH = (stdout, extra = {}) => ({ stdout, stderr: '', interrupted: false, 
   eq('Cw2-figma-nodes', [wn.decision, wn.record.engine, String((wn.result || {}).result).startsWith('# figma node 3326:39542')], ['compressed', 'figma-nodes', true]);
   const wb = call('Cw3', T, chEnv(T, 'webfetch', 'WebFetch', { url: 'https://api.figma.example/v1/files/K/nodes', prompt: 'raw' }, { ...wf, bytes: bytes(REST_BIG), result: REST_BIG }));
   check('Cw3-big-nodes-fold', wb.decision === 'compressed' && wb.record.engine === 'figma-nodes' && String((wb.result || {}).result).includes('nodes deeper folded') && bytes(String((wb.result || {}).result)) <= 32768 + 1024, `${wb.decision} ${wb.reason} ${wb.record.engine} ${wb.record.bytes_out}`);
+  // A markdown page over SLIM_PLAIN_BYTES: the window keeps the section the fetch prompt asks about.
+  const md = Array.from({ length: 80 }, (_, s) => [`## Section ${s}: ${s === 31 ? 'Webhook retries' : `Topic ${s}`}`,
+    ...Array.from({ length: 22 }, (_, i) => (s === 31 ? `A failed webhook delivery is retried ${i + 1} times with backoff.` : `Paragraph ${s}.${i} of the guide, plain prose here.`))].join('\n')).join('\n');
+  const wfMd = (prompt) => call('Cw4', T, chEnv(T, 'webfetch', 'WebFetch', { url: 'https://docs.example/guide', ...(prompt ? { prompt } : {}) }, { ...wf, bytes: bytes(md), result: md }));
+  const fq = wfMd('How many times are webhook deliveries retried?');
+  const fr = String((fq.result || {}).result);
+  check('Cw4-focus-section', fq.decision === 'compressed' && fq.record.engine === 'text' && fr.includes('## Section 31: Webhook retries') && fr.includes('retried 22 times'), `${fq.decision} ${fr.slice(0, 80)}`);
+  const fn = wfMd(null);
+  const fz = wfMd('zebra giraffe');
+  check('Cw4-no-prompt-head-tail', fn.decision === 'compressed' && !String(fn.result.result).includes('Webhook retries'), String(fn.result && fn.result.result).slice(0, 80));
+  check('Cw4-no-match-same-window', bodyOf(fz.result.result) === bodyOf(fn.result.result), 'a prompt with no match moved the window');
 
   const huge = Array.from({ length: 2500 }, (_, i) => `Result ${i}: northwind ceramics review number ${i} — ${'text '.repeat(6)}`).join('\n');
   const ws = { query: 'northwind ceramics', results: [{ tool_use_id: 'srv_1', content: [{ title: 'x', url: 'https://a.example' }] }, huge, 'short summary'], durationSeconds: 2.1 };
@@ -1819,6 +1855,20 @@ printf 'MAGICKIMG' > "$o$r"
   eq('Cv17-reuse-stale', [u2.decision, u2.reason, readFileSync(at('again.1568.jpg')).equals(COPY)], ['refused', 'not-reused', true]);
   const u3 = viewMedia({ path: input('fresh.png', PNG), allowed_out: placed('fresh.1568.jpg'), reuse: true }, ruBin);
   eq('Cv17-reuse-placeholder-cleared', [u3.reason, existsSync(at('fresh.1568.jpg'))], ['not-reused', false]);
+
+  // drop_stale: an image copy older than its input is removed; a fresh one stays.
+  age('again.1568.jpg', 60);
+  const d1 = viewMedia({ path: again, allowed_out: at('again.1568.jpg'), drop_stale: true }, ruBin);
+  eq('Cv17-drop-fresh-kept', [d1.reason, readFileSync(at('again.1568.jpg')).equals(COPY)], ['not-dropped', true]);
+  age('again.1568.jpg', -60);
+  const d2 = viewMedia({ path: again, allowed_out: at('again.1568.jpg'), drop_stale: true }, ruBin);
+  eq('Cv17-drop-stale-removed', [d2.decision, d2.reason, existsSync(at('again.1568.jpg'))], ['refused', 'dropped', false]);
+  const d3 = viewMedia({ path: again, allowed_out: at('again.1568.jpg'), drop_stale: true }, ruBin);
+  eq('Cv17-drop-absent', [d3.reason], ['not-dropped']);
+  writeFileSync(at('other.jpg'), COPY);
+  age('other.jpg', -60);
+  const d4 = viewMedia({ path: again, allowed_out: at('other.jpg'), drop_stale: true }, ruBin);
+  eq('Cv17-drop-not-its-copy-kept', [d4.reason, existsSync(at('other.jpg'))], ['not-dropped', true]);
 
   // scratch: no host Write ruled on the copy, so the core writes it only inside .claude/tasks/<id>/ of the root or cwd.
   const att = path.join(tasks, 'tmp', 'attachments');

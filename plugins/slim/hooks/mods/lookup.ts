@@ -1,5 +1,5 @@
 // mcp__slim__lookup: one question about a page, a command's output or a file, answered without the
-// whole document entering the context. A page goes through WebFetch itself (its permission rules,
+// whole document entering the context. A page goes through the caller's WebFetch itself (its permission rules,
 // hooks, classifier and redirect checks); a command's output or a file is distilled by the core and
 // asked of a small model, the only model spend slim adds. Every call writes a report line and a
 // slim.events entry.
@@ -15,8 +15,8 @@ const EVENTS = atom({ plugin: 'slim', key: 'events' } as const, [] as SlimEvent[
 export const LOOKUP_TOOL = 'mcp__slim__lookup'
 export const LOOKUP_DESC =
   'Answer ONE question about a web page (url), a shell command\'s output (command) or a local file (path) without ' +
-  'loading it into context: a page is asked through the session\'s WebFetch tool (url fails in a session or agent ' +
-  'without one), an output or a file is distilled by slim and asked of a ' +
+  'loading it into context: a page is asked through your own WebFetch tool, a subagent\'s included (url fails where ' +
+  'you have none), an output or a file is distilled by slim and asked of a ' +
   'small model. Returns a short answer with an evidence quote (at most 1 KB). Use it instead of curl/cat when you ' +
   'need one fact; use WebFetch or Read when you need the content itself.'
 export const LOOKUP_SCHEMA = {
@@ -122,9 +122,9 @@ export function failureText(reason: string): string {
 /** Replaces the fallback advice of a URL failure whose reason is the host's auto-mode classifier giving WebFetch no verdict. */
 export const NO_VERDICT_HINT = 'URL lookups need a WebFetch verdict here — use WebSearch or ask the user to allow WebFetch'
 
-/** Replaces the fallback advice of a URL failure whose reason is the host saying this session has no WebFetch tool. */
+/** Replaces the fallback advice of a URL failure whose reason is the host saying the caller has no WebFetch tool. */
 export const NO_WEBFETCH_HINT =
-  'URL lookups need the WebFetch tool, which this session does not have — use WebSearch, a web-fetch subagent where the session has one, or Bash curl'
+  'URL lookups need the WebFetch tool, which you do not have here — use WebSearch, a subagent that has WebFetch, or Bash curl'
 
 /** A URL failure's text: a hint in place of the fallback advice when the reason is one the advice cannot help. */
 export function urlFailureText(reason: string): string {
@@ -191,7 +191,8 @@ async function ask($: $, model: string, src: string, doc: { text: string; engine
 export const webFetchPrompt = (question: string) =>
   `${question}\n\nAnswer in at most three sentences, then quote verbatim the passage of the page that supports the answer.`
 
-async function answerUrl($: $, url: string, question: string): Promise<Outcome> {
+/** WebFetch as a subagent's own call (its tools, not the session pool's), else the main conversation's `$.tool.call`. */
+async function answerUrl($: $, url: string, question: string, agentId: string | undefined): Promise<Outcome> {
   const fail = (reason: string): Outcome => ({
     text: urlFailureText(reason),
     decision: 'failed', reason, rung: 'webfetch', engine: null, model: 'webfetch', tokens: null, bytesIn: 0,
@@ -199,7 +200,10 @@ async function answerUrl($: $, url: string, question: string): Promise<Outcome> 
   if (!/^https?:\/\//i.test(url)) return fail('url must be http or https (use path for a local file)')
   let w
   try {
-    w = await $.tool.call({ tool: 'WebFetch', url, prompt: webFetchPrompt(question) } as never)
+    const prompt = webFetchPrompt(question)
+    w = agentId !== undefined
+      ? await $.agent.call({ tool: 'WebFetch', input: { url, prompt }, agentId })
+      : await $.tool.call({ tool: 'WebFetch', url, prompt } as never)
   } catch (err) {
     return fail(`WebFetch failed: ${String((err as Error)?.message ?? err).slice(0, 120)}`)
   }
@@ -271,7 +275,7 @@ export function registerLookup(on: On): void {
     const t0 = await $.clock.now()
 
     const o = key === 'url'
-      ? await answerUrl($, src, question)
+      ? await answerUrl($, src, question, e.agentId)
       : key === 'path'
         ? await answerPath($, src, question, model)
         : await answerCommand($, src, question, model)

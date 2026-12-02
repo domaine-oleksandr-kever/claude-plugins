@@ -123,11 +123,13 @@ const isSpillOrHost = (p) => { try { return spill.isSpillOrHostFile(p); } catch 
 
 /**
  * One view request → the reply the hooks module turns into the tool's text.
- * request: { v:1, path? | text? | host_path?, command?, jq?, engine?, out?, media?, allowed_out?, reuse?, scratch?, root, cwd, session_id }
+ * request: { v:1, path? | text? | host_path?, command?, jq?, engine?, out?, media?, allowed_out?, reuse?, scratch?, drop_stale?, root, cwd, session_id }
  * (`media` or `allowed_out` makes it media-only: a path whose bytes are not an image or a video is refused;
  * a media placeholder at `allowed_out` is removed first, whatever the reply; `reuse` writes no media
  * output: an earlier run's fresh one is `cached`, else the refusal `not-reused`; `scratch` = no host Write
- * ruled on `allowed_out`: it must land in inZone(), else the refusal `not-scratch`, nothing written)
+ * ruled on `allowed_out`: it must land in inZone(), else the refusal `not-scratch`, nothing written;
+ * `drop_stale` removes an image copy at `allowed_out` older than the input, answering the refusal `dropped`,
+ * else `not-dropped`, nothing removed)
  * reply:   { v:1, decision: 'compressed'|'narrowed'|'passthrough'|'cached'|'refused', reason?, engine,
  *            figure, text, bytesIn, bytesOut, stages, narrowed?, out?, lines?, outFailed?, pointer?,
  *            original?, outputs?, frames? }
@@ -164,6 +166,18 @@ function view(input, opts) {
       const allowedOut = typeof input.allowed_out === 'string' ? landing(path.resolve(input.cwd || process.cwd(), input.allowed_out)) : undefined;
       if (input.scratch === true && !inZone(allowedOut, input.root, input.cwd)) {
         return refuse('not-scratch', `view: ${input.allowed_out} lands outside .claude/tasks/<id>/ and .claude/tmp/ — not written without a Write check`, { engine: 'media' });
+      }
+      if (input.drop_stale === true) {
+        const st = lstat(allowedOut);
+        const src = lstat(file);
+        const name = path.basename(file, path.extname(file));
+        const rel = mediaE.target({ kind: kind.kind, name, ext: path.extname(file).slice(1) }, {});
+        const own = kind.kind === 'image' && rel && path.join(path.dirname(file), rel) === allowedOut && allowedOut !== file;
+        const stale = own && st && st.isFile() && src && st.mtimeMs <= src.mtimeMs;
+        try { if (stale) fs.unlinkSync(allowedOut); } catch (_) { return refuse('not-dropped', `view: ${input.allowed_out} could not be removed`, { engine: 'media' }); }
+        return stale
+          ? refuse('dropped', `view: removed the stale copy ${input.allowed_out}`, { engine: 'media' })
+          : refuse('not-dropped', `view: ${input.allowed_out} is not an image copy older than its input — kept`, { engine: 'media' });
       }
       const m = mediaD.normalize(file, { allowedOut, env: process.env, reuse: input.reuse === true });
       // Paths go back under the folder as given (a worktree's linked .claude/tasks), the physical one in a note.

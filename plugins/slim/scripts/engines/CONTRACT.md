@@ -22,7 +22,7 @@ One call: `compress(input, options)`.
 | field | type | meaning |
 |---|---|---|
 | `data` | `string \| Buffer \| object` | the payload. A Buffer is checked for binary magic bytes, then decoded as UTF-8. An object is serialized with `JSON.stringify` (a circular one is refused). |
-| `hint` | `{ mime?, filename?, source?, variables? }` | optional. Detection is content-based and never reads it. An engine may read documented fields: **figma-nodes** reads `variables` (the Figma `/v1/variables/local` payload, an object) and `filename` (a `<key>-<node>.nodes.json` name gives the file key). A hint that is not a plain object is ignored. |
+| `hint` | `{ mime?, filename?, source?, variables?, focus? }` | optional. Detection is content-based and never reads it. An engine may read documented fields: **figma-nodes** reads `variables` (the Figma `/v1/variables/local` payload, an object) and `filename` (a `<key>-<node>.nodes.json` name gives the file key); **text** reads `focus` (a question about the text, see **text**). A hint that is not a plain object is ignored. |
 
 `options` (all optional)
 
@@ -253,7 +253,13 @@ at or under `plainBytes` nothing happens; above it the head keeps whole lines up
 `budgetBytes`, the tail fills the rest, and one marker line in between says
 `[slim: <hidden> of <total> lines hidden (<bytes> B)]`. Fewer than 3 lines, a first/last line that
 overflows its share, or whole lines that fill less than half of `budgetBytes`, falls back to a
-character window with `[slim: <bytes> B hidden]`. No line is
+character window with `[slim: <bytes> B hidden]`. With `hint.focus`, its words of four characters
+or more (question words such as `what`, `page`, `list` left out; at most 24) are matched in each line,
+lowercased, as substrings; a word on more than a quarter of the lines does not count. The run of whole
+lines of at most half of `budgetBytes` holding the most matches (from its first matching line) is kept
+when the head and tail would hide any of it: then a head of up to a sixth of `budgetBytes`, the run,
+and a tail in what is left, one marker per hidden stretch. No match, or a run the head and tail already
+keep, leaves the window as without `focus`. No line is
 rewritten — except in a diff (sniff's `diff` guard), where a changed line is never hidden for its
 length: a -/+ pair over 1,024 B (an overlong line pairs with the line across its change block that
 shares the longest common prefix plus suffix with it, not the one at the same position) keeps 160 B of the pair's common prefix and suffix around the

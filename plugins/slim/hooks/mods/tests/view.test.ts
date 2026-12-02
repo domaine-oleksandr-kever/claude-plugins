@@ -519,6 +519,33 @@ describe('V5 media', () => {
     expect(w.records[0]).toMatchObject({ decision: 'refused', reason: 'write-failed' })
   })
 
+  const DROPPED = { ...NOT_REUSED, reason: 'dropped', figure: 'view: removed the stale copy', text: 'view: removed the stale copy' }
+  const dropThen = (stdin: any) => (stdin.reuse === true ? NOT_REUSED : stdin.drop_stale === true ? DROPPED : REPLY)
+
+  test('a stale copy this session\'s view wrote, still refused after the Read: the core drops it, the Write on the empty path, then the writing core', async ($, on) => {
+    const w = world(on, { write: 'ask', below: taken([undefined, UNREAD[1]!, UNREAD[1]!, undefined]), reply: dropThen })
+    await view($, { path: '/repo/shot.png' })
+    const text = await view($, { path: '/repo/shot.png' })
+    expect(trail(w).slice(2)).toEqual([...STALE, ['Write', '/repo/shot.1568.jpg', PLACEHOLDER]])
+    expect(w.views.map(v => [v.stdin.reuse, v.stdin.drop_stale])).toEqual([[undefined, undefined], [true, undefined], [undefined, true], [undefined, undefined]])
+    expect(w.views[2].stdin).toMatchObject({ path: '/repo/shot.png', media: true, allowed_out: '/repo/shot.1568.jpg' })
+    expect(text).toBe(`${REPLY.figure}\n--- head ---\n${REPLY.text}`)
+    expect(w.asked).toEqual([])
+  })
+
+  test('a stale copy this session\'s view did not write: still refused, nothing dropped', async ($, on) => {
+    const w = world(on, { write: 'ask', below: taken([UNREAD[1]!, UNREAD[1]!]), reply: dropThen })
+    expect(await view($, { path: '/repo/shot.png' })).toBe(`view: the Write tool still refuses /repo/shot.1568.jpg after reading it\n${NO_RESIZE}`)
+    expect(w.views.map(v => v.stdin.drop_stale)).toEqual([undefined])
+  })
+
+  test('the core keeps a copy that is not stale: still refused, no third Write', async ($, on) => {
+    const w = world(on, { write: 'ask', below: taken([undefined, UNREAD[1]!, UNREAD[1]!]), reply: (s: any) => (s.drop_stale === true ? { ...DROPPED, reason: 'not-dropped' } : dropThen(s)) })
+    await view($, { path: '/repo/shot.png' })
+    expect(await view($, { path: '/repo/shot.png' })).toBe(`view: the Write tool still refuses /repo/shot.1568.jpg after reading it\n${NO_RESIZE}`)
+    expect(trail(w).slice(2)).toEqual(STALE)
+  })
+
   test('the host denies the second Write: refused write-denied, no writing spawn, no question', async ($, on) => {
     const w = world(on, { write: 'ask', answer: 'Yes', decider: ['allow', { deny: 'Permission to write /repo/shot.1568.jpg was denied' }], below: taken([UNREAD[0]!]), reply: reuseThen(NOT_REUSED) })
     expect(await view($, { path: '/repo/shot.png' })).toBe(`Permission to write /repo/shot.1568.jpg was denied\n${NO_RESIZE}`)

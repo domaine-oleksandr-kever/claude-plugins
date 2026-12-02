@@ -271,8 +271,77 @@ function rankedWindow(parts, budget, mark, merged) {
   return res;
 }
 
-// → { text, window:{lines_total, lines_hidden, bytes_hidden} }, or null when `text` already fits.
-function windowText(text, budget = DEFAULT_BUDGET) {
+// Words a question is made of that name no part of a page.
+const STOP = new Set(('what which when where does about page pages list show give return returns content contents full text find tell ' +
+  'there their them they this that these those with from into also have will would should could please each every only more most ' +
+  'other some such than then very just like your using used entire whole section sections information info details detail relevant ' +
+  'extract summarize summary describe explain documentation docs quote verbatim including include exactly').split(' '));
+const TERMS_MAX = 24;
+
+// The distinct lowercase words of `focus` worth matching: four characters or more, no question words.
+function focusTerms(focus) {
+  const words = String(focus || '').toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}_.-]*[\p{L}\p{N}]/gu) || [];
+  return [...new Set(words.filter((w) => w.length >= 4 && !STOP.has(w)))].slice(0, TERMS_MAX);
+}
+
+// The contiguous run of whole lines, at most half the budget, holding the most matches of `terms`
+// (substring, case-insensitive; a term on more than a quarter of the lines does not count) → [a, b) or null.
+function focusRange(lines, budget, terms) {
+  const low = lines.map((l) => l.toLowerCase());
+  const used = terms.filter((t) => low.reduce((n, l) => n + (l.includes(t) ? 1 : 0), 0) <= lines.length / 4);
+  if (!used.length) return null;
+  const score = low.map((l) => used.reduce((n, t) => n + (l.includes(t) ? 1 : 0), 0));
+  const cap = Math.floor(budget / 2);
+  let best = null;
+  let a = 0;
+  let bytes = 0;
+  let sum = 0;
+  for (let b = 0; b < lines.length; b++) {
+    const size = utf8(lines[b]) + 1;
+    if (size > cap) { a = b + 1; bytes = 0; sum = 0; continue; }
+    bytes += size;
+    sum += score[b];
+    while (bytes > cap) { bytes -= utf8(lines[a]) + 1; sum -= score[a++]; }
+    if (sum > 0 && (!best || sum > best.sum)) best = { a, b: b + 1, sum };
+  }
+  if (!best) return null;
+  while (score[best.a] === 0) best.a++;
+  return [best.a, best.b];
+}
+
+// A line window around a focus range: a short head, the range, the tail in what is left; one marker per hidden stretch.
+function focusWindow(lines, budget, [fa, fb]) {
+  const size = (i) => utf8(lines[i]) + 1;
+  let used = 0;
+  for (let i = fa; i < fb; i++) used += size(i);
+  let h = 0;
+  let headBytes = 0;
+  while (h < fa && headBytes + size(h) <= Math.floor(budget / 6)) headBytes += size(h++);
+  const tailBudget = budget - headBytes - used - 2 * MARKER_RESERVE;
+  let t = lines.length;
+  let tailBytes = 0;
+  while (t > fb && tailBytes + size(t - 1) <= tailBudget) tailBytes += size(--t);
+  const out = [];
+  let hiddenLines = 0;
+  let hiddenBytes = 0;
+  const gap = (x, y) => {
+    if (y <= x) return;
+    const n = utf8(lines.slice(x, y).join('\n')) + 1;
+    hiddenLines += y - x;
+    hiddenBytes += n;
+    out.push(`[slim: ${commas(y - x)} of ${commas(lines.length)} lines hidden (${commas(n)} B)]`);
+  };
+  out.push(...lines.slice(0, h));
+  gap(h, fa);
+  out.push(...lines.slice(fa, fb));
+  gap(fb, t);
+  out.push(...lines.slice(t));
+  return { text: out.join('\n'), window: { lines_total: lines.length, lines_hidden: hiddenLines, bytes_hidden: hiddenBytes } };
+}
+
+// → { text, window:{lines_total, lines_hidden, bytes_hidden} }, or null when `text` already fits. `focus`
+// (a question about the text) moves the window to the lines that match it when head and tail would hide them.
+function windowText(text, budget = DEFAULT_BUDGET, focus = null) {
   if (utf8(text) <= budget) return null;
   if (guard(text) === 'diff') return diffWindow(text, budget);
   const lines = text.split('\n');
@@ -285,6 +354,9 @@ function windowText(text, budget = DEFAULT_BUDGET) {
   let tailBytes = 0;
   let t = lines.length;
   while (t - 1 > h && tailBytes + utf8(lines[t - 1]) + 1 <= tailBudget) tailBytes += utf8(lines[--t]) + 1;
+  const terms = focusTerms(focus);
+  const range = terms.length ? focusRange(lines, budget, terms) : null;
+  if (range && range[0] < t && range[1] > h) return focusWindow(lines, budget, range);
   if (h === 0 || t === lines.length || headBytes + tailBytes < budget / 2) return charWindow(text, budget);
   const hidden = lines.slice(h, t);
   const hiddenBytes = utf8(hidden.join('\n')) + 1;
@@ -296,9 +368,10 @@ function windowText(text, budget = DEFAULT_BUDGET) {
 }
 
 // The engine entry: text at or under plainBytes is never touched.
-function run(text, opts) {
+function run(text, opts, ctx) {
   if (utf8(text) <= opts.plainBytes) return { decision: 'passthrough', reason: 'plain-gate', text };
-  const w = windowText(text, opts.budgetBytes || DEFAULT_BUDGET);
+  const focus = ctx && ctx.hint && typeof ctx.hint.focus === 'string' ? ctx.hint.focus : null;
+  const w = windowText(text, opts.budgetBytes || DEFAULT_BUDGET, focus);
   if (!w) return { decision: 'passthrough', reason: 'plain-gate', text };
   return { decision: 'compressed', text: w.text, stages: ['window'], window: w.window };
 }

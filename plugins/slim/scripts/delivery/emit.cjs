@@ -42,6 +42,9 @@ function withStats(build, decision, bytesIn, measure = bytesOf) {
 const tail = (stats, file) => `${stats ? `\n\n${stats}` : ''}\n\n<<full=${file} original_result>>`;
 
 const readNote = () => 'slim: compressed view — line numbers are not file lines; Read with offset/limit before an Edit';
+// A diff window's hidden hunks are lines of the original at their own numbers: the reader is told where.
+const diffNote = (w, file) => `slim: ${commas(w.lines_hidden)} of ${commas(w.lines_total)} diff lines hidden — ` +
+  `the whole diff is ${file}; Read it with offset/limit (line N there is line N of the diff) for the hidden hunks`;
 
 const URL_RE = /https?:\/\/[^\s'"<>|;]+/;
 const FILE_RE = /file:\/\/([^\s'"<>|;]+)/;
@@ -130,4 +133,4 @@ function alreadySlim(texts, whole, bound, sessionId) {
   });
 }
 
-module.exports = { bytesOf, pctOf, commas, statsLine, withStats, tail, readNote, hintLine, stubText, stubFor, alreadySlim, STUB_MARK, STUB_CAP };
+module.exports = { bytesOf, pctOf, commas, statsLine, withStats, tail, readNote, diffNote, hintLine, stubText, stubFor, alreadySlim, STUB_MARK, STUB_CAP };

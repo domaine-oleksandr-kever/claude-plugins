@@ -21,13 +21,12 @@
  */
 'use strict';
 
-const { utf8, commas } = require('./util.cjs');
+const { utf8, commas, MIN_GAIN } = require('./util.cjs');
 
 // A wire format the delivery's already-slim rule matches (emit.cjs / node-hook.ts MARKS).
 const A11Y_HEADER = '<<slim-a11y>>';
 const SCAN = 65536;
 const MIN_LINES = 20;
-const MIN_GAIN = 0.1;
 const ITEM_TEXT_MAX = 200;
 const NAME_MAX = 60;
 // Deeper than any page's accessibility tree; keeps the recursive passes inside the stack.

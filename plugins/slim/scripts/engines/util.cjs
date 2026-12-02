@@ -12,5 +12,7 @@ const pct = (bytesIn, bytesOut) => (bytesIn ? Math.round((1 - bytesOut / bytesIn
 const stripBom = (s) => (s.charCodeAt(0) === 0xFEFF ? s.slice(1) : s);
 const GROUP3 = /\B(?=(\d{3})+(?!\d))/g;
 const commas = (n) => String(n).replace(GROUP3, ',');
+// The smallest share of bytes a lossy output must save to replace its input.
+const MIN_GAIN = 0.1;
 
-module.exports = { sha, sha16, utf8, pct, stripBom, commas };
+module.exports = { sha, sha16, utf8, pct, stripBom, commas, MIN_GAIN };
