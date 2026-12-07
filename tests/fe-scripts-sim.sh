@@ -6537,9 +6537,8 @@ dc DCR11c-usage-rules-on-pr 2 'usage:' file pr "$DCD/stt.md" --project-rules "$R
 printf -- '---\nenvironment: UAT\nlinks: off\nstores:\n  - host: elc-us-mc-uat.myshopify.com\n---\n' > "$DCD/pr-rules/off.md"
 dc DCR12-rules-links-off-handle 1 "$HND" file stt "$DCD/stt-rules.md" --project-rules "$DCD/pr-rules/off.md"
 grep -qF 'no page link' "$DCD/out" && bad DCR12-no-required "$(tr '\n' ';' < "$DCD/out")" || ok
-# DCR13*: a page link is a catalog path on a listed host, bare; item 1 names a listed host; links stay on item 1's stores
+# DCR13*: a page link is a catalog path or the home page on a listed host, bare; item 1 names a listed host; links stay on item 1's stores
 NOLINK='fail no page link on a project store in items 2–3'
-dc_rules DCR13a-rules-bare-host-no-page 1 "$NOLINK" 's|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick|https://elc-us-mc-uat.myshopify.com|'
 dc_rules DCR13b-rules-admin-url-no-page 1 "$NOLINK" 's|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick|https://elc-us-mc-uat.myshopify.com/admin/products/8123456|'
 grep -qF "$HND" "$DCD/out" && ok || bad DCR13b-admin-url-is-a-handle "$(tr '\n' ';' < "$DCD/out")"
 dc_rules DCR13c-rules-password-no-page 1 "$NOLINK" 's|/products/ruby-woo-lipstick|/password|'
@@ -6548,6 +6547,25 @@ dc_rules DCR13e-rules-label-link 1 'fail page link not bare' 's|https://elc-us-m
 dc_rules DCR13f-rules-item1-unlisted-host 1 'fail item 1 names no store host the project rules list' 's|(elc-us-mc-uat\.myshopify\.com)|(mac-uat.example.com)|'
 dc_rules DCR13g-rules-cross-store-link 1 'fail page link on a store item 1 does not name (elc-us-cl-uat.myshopify.com)' 's|elc-us-mc-uat\.myshopify\.com/products|elc-us-cl-uat.myshopify.com/products|'
 dc_rules DCR13h-rules-two-stores-ok 0 'result=ok' 's|(elc-us-mc-uat\.myshopify\.com)|(elc-us-mc-uat.myshopify.com, elc-us-cl-uat.myshopify.com)|; s|elc-us-mc-uat\.myshopify\.com/products|elc-us-cl-uat.myshopify.com/products|'
+# DCR17*: the home page (bare host, `/`, an optional ?query) is a page link in items 2–3; item 1's host mention never is
+HOME_URL='s|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick|https://elc-us-mc-uat.myshopify.com/|'
+dc_rules DCR17a-rules-home-slash-link-ok 0 'page_links=1' "$HOME_URL"
+grep -qx 'result=ok' "$DCD/out" && ok || bad DCR17a-home-ok "$(tr '\n' ';' < "$DCD/out")"
+dc_rules DCR17b-rules-home-bare-host-ok 0 'page_links=1' 's|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick|https://elc-us-mc-uat.myshopify.com|'
+dc_rules DCR17c-rules-home-end-of-sentence-ok 0 'page_links=1' 's|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick;|https://elc-us-mc-uat.myshopify.com.|'
+dc_rules DCR17d-rules-home-query-ok 0 'page_links=1' 's|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick|https://elc-us-mc-uat.myshopify.com/?country=CA|'
+dc_rules DCR17e-rules-home-preview-published 1 'fail preview link with theme: published' 's|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick|https://elc-us-mc-uat.myshopify.com/?preview_theme_id=156379611322|'
+dc_rules DCR17f-rules-item1-url-only 1 "$NOLINK" 's|(elc-us-mc-uat\.myshopify\.com)|(https://elc-us-mc-uat.myshopify.com/)|; s| — https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick||'
+grep -qx 'page_links=0' "$DCD/out" && ok || bad DCR17f-item1-counted "$(tr '\n' ';' < "$DCD/out")"
+dc_rules DCR17g-rules-item1-url-code-span-ok 0 'page_links=1' 's|(elc-us-mc-uat\.myshopify\.com)|(`https://elc-us-mc-uat.myshopify.com/`)|'
+dc_rules DCR17h-rules-home-code-span 1 'fail page link not bare' 's|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick|`https://elc-us-mc-uat.myshopify.com/`|'
+dc_rules DCR17i-rules-home-label 1 'fail page link not bare' 's|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick|[home page](https://elc-us-mc-uat.myshopify.com/)|'
+dc_rules DCR17j-rules-home-cross-store 1 'fail page link on a store item 1 does not name (elc-us-cl-uat.myshopify.com)' 's|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick|https://elc-us-cl-uat.myshopify.com/|'
+dc_rules DCR17j2-rules-home-cross-store-full-stop 1 'fail page link on a store item 1 does not name (elc-us-cl-uat.myshopify.com)' 's|https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick;|https://elc-us-cl-uat.myshopify.com.|'
+dc_rules DCR17k-rules-home-in-item4-no-link 1 "$NOLINK" 's| — https://elc-us-mc-uat\.myshopify\.com/products/ruby-woo-lipstick||; s|by design\.|by design; https://elc-us-mc-uat.myshopify.com/ shows it too.|'
+dc_rules DCR17l-rules-home-and-catalog 0 'page_links=2' 's|no active free-delivery offer\.|no active free-delivery offer — https://elc-us-mc-uat.myshopify.com/.|'
+dc_rules DCR17m-rules-home-foreign-host 1 "$FOREIGN" 's|no active free-delivery offer\.|no active free-delivery offer — https://elc-us-mc-dev.myshopify.com/.|'
+dc_rules DCR17n-rules-unlisted-custom-home-unchanged 0 'foreign_hosts=0' 's|no active free-delivery offer\.|no active free-delivery offer — https://www.maccosmetics.com/.|'
 # DCR14: list items at column 0 under their key are YAML too
 printf -- '---\nenvironment: UAT\nlinks: required\nstores:\n- brand: MAC US\n  host: elc-us-mc-uat.myshopify.com\n- host: elc-us-cl-uat.myshopify.com\n---\n' > "$DCD/pr-rules/col0.md"
 dc DCR14-rules-column0-list 0 'hosts=elc-us-mc-uat.myshopify.com,elc-us-cl-uat.myshopify.com' rules "$DCD/pr-rules/col0.md"

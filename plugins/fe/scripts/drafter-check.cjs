@@ -15,8 +15,8 @@
 //                                                --project-rules <file> (the project's local
 //                                                .claude/domaine/steps-to-test.md), its frontmatter:
 //                                                item 1's environment and a listed host, no unlisted
-//                                                host, bare page links (a catalog path) on item 1's
-//                                                hosts in items 2–3 (required with
+//                                                host, bare page links (a catalog path or the home
+//                                                page) on item 1's hosts in items 2–3 (required with
 //                                                `links: required` unless --no-page-link)
 //   drafter-check.cjs rules <file> [--prose]     a project rules file's frontmatter, parsed and printed;
 //                                                --prose adds its prose part after a `prose:` line
@@ -59,8 +59,9 @@ of 8+ words from those files; prints examples=<n checked>, else examples=skipped
 --project-rules <file> applies the project's Steps to Test rules (base references/steps-to-test/
 project-rules.md): an environment word in item 1 the file does not allow fails, an item 1 naming none of
 its hosts fails, a page link or *.myshopify.com host outside its stores fails, a page link (a
-/products|collections|pages|blogs/<handle> URL) on its hosts in items 2–3 is no handle but fails in a
-code span, behind [label](url) or on a host item 1 does not name,
+/products|collections|pages|blogs/<handle> URL, or the home page: the bare host, '/' and an optional
+?query or #fragment) on its hosts in items 2–3 is no handle but fails in a code span, behind
+[label](url) or on a host item 1 does not name; item 1's own host mention is never a page link,
 theme: published fails a preview link, a theme id or editor URL or a bold theme name in item 1 and an
 item 1 that does not say 'published theme' (or 'live theme'), and links: required fails a field with no page link on its
 hosts — unless --no-page-link (the receipt's 'page_links: none — <why>'). A malformed file fails
@@ -181,6 +182,8 @@ const LINKS = ['required', 'optional', 'off'];
 const PAGE_URL = /https?:\/\/([A-Za-z0-9.-]+)(?::\d+)?([^\s)\]>`'"]*)/g;
 const MYSHOPIFY = /\b[a-z0-9][a-z0-9-]*\.myshopify\.com\b/gi;
 const CATALOG_PATH = /^\/(?:products|collections|pages|blogs)\//i;
+// the home page: no path or `/`, then an optional ?query or #fragment, or only sentence punctuation
+const HOME_PATH = /^\/?(?:[?#].*|[.,;:!]+)?$/;
 const MD_LINK = /\[[^\]]*\]\(([^)]*)\)/g;
 /** `host` named in `line` as a whole host, not as part of a longer one. */
 const hostIn = (line, host) => new RegExp(`(?<![\\w.-])${host.replace(/[.]/g, '\\.')}(?![\\w-])`, 'i').test(line);
@@ -347,8 +350,12 @@ function checkStt(path, refs, rulesPath, noPageLink) {
   const itemAt = lines.map((l) => { const t = /^(\d+)\. /.exec(l); if (t) cur = Number(t[1]); return cur; });
   const hosts = new Set(rules ? rules.stores.map((s) => s.host) : []);
   const linking = rules && rules.links !== 'off';
-  const storeLink = (t) => [...t.matchAll(PAGE_URL)].some((m) => hosts.has(m[1].toLowerCase()) && CATALOG_PATH.test(m[2]));
-  const pageLink = (i, host, path) => linking && (itemAt[i] === 2 || itemAt[i] === 3) && hosts.has(host.toLowerCase()) && CATALOG_PATH.test(path);
+  const inBody = (i) => itemAt[i] === 2 || itemAt[i] === 3;
+  // a sentence's full stop after a bare host is no part of it
+  const hostOf = (h) => h.toLowerCase().replace(/\.+$/, '');
+  const storeLink = (t, i) => [...t.matchAll(PAGE_URL)].some((m) => hosts.has(hostOf(m[1]))
+    && (CATALOG_PATH.test(m[2]) || (inBody(i) && HOME_PATH.test(m[2]))));
+  const pageLink = (i, host, path) => linking && inBody(i) && hosts.has(hostOf(host)) && (CATALOG_PATH.test(path) || HOME_PATH.test(path));
   const linkFree = (l, i) => (linking ? l.replace(PAGE_URL, (m, h, p) => (pageLink(i, h, p) ? ' ' : m)) : l);
   const first = lines.find((l) => l.trim()) || '';
   if (!STT_ITEMS[0][1].test(first)) fails.push('item 1 is not the **Theme:** line');
@@ -412,12 +419,12 @@ function checkStt(path, refs, rulesPath, noPageLink) {
           if (!hosts.has(m[1].toLowerCase()) && !/\.myshopify\.com$/i.test(m[1]) && CATALOG_PATH.test(m[2])) foreign += 1;
           if (!pageLink(i, m[1], m[2])) continue;
           links += 1;
-          if (named.length && !named.includes(m[1].toLowerCase())) crossed.add(m[1].toLowerCase());
+          if (named.length && !named.includes(hostOf(m[1]))) crossed.add(hostOf(m[1]));
         }
       });
       if (foreign) fails.push(`storefront host the project rules do not list (${[...hosts].join(', ')})`);
       if (crossed.size) fails.push(`page link on a store item 1 does not name (${[...crossed].join(', ')})`);
-      if (linking && lines.some((l) => [...l.matchAll(CODE_SPAN)].some((m) => storeLink(m[2])) || [...l.matchAll(MD_LINK)].some((m) => storeLink(m[1]))))
+      if (linking && lines.some((l, i) => [...l.matchAll(CODE_SPAN)].some((m) => storeLink(m[2], i)) || [...l.matchAll(MD_LINK)].some((m) => storeLink(m[1], i))))
         fails.push('page link not bare (a code span or [label](url) is not clickable in Jira)');
     }
     if (rules.theme === 'published') {
