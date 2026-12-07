@@ -52,6 +52,15 @@ describe('band', () => {
     const ctxRe = isDesktop ? /^🧠 / : /^ctx /
     const L = (text: string) => (isDesktop ? glyphText(text) : text)
 
+    test(`${surface}: fresh with no settings model and no figure → hidden on the terminal, drawn on the desktop`, async ($, on) => {
+      const { w } = world(on)
+      w.settings = {}
+      await start($, surface)
+      const ui = await mount($, surface)
+      if (isDesktop) expect(await ui.find({ key: 'compact' })).toBeDefined()
+      else expect(await ui.find({ key: 'compact' })).toBeUndefined()
+    })
+
     test(`${surface}: fresh with a task → cache —, ctx —, Compact first and pressable`, async ($, on) => {
       world(on, {}, TASK)
       await start($, surface)
@@ -362,7 +371,8 @@ describe('band', () => {
       await measure($, { window: 200_000 })
       expect(await textOf(ui, cacheRe)).toBe(L('cache cold'))
       expect(await textOf(ui, ctxRe)).toBe(L('ctx 13%'))
-      expect(await logged($)).toEqual(['session start · band 9.9.9', 'compact inferred', 'compact auto 94k → 26k'])
+      // The desktop seeds no model: the first measure after a response names it.
+      expect(await logged($)).toEqual(['session start · band 9.9.9', ...(isDesktop ? ['model claude-fable-5-1'] : []), 'compact inferred', 'compact auto 94k → 26k'])
     })
 
     test(`${surface}: a window-only measure or tick after a compaction keeps its count; a measured fill replaces it`, async ($, on) => {
@@ -414,7 +424,7 @@ describe('band', () => {
       })
       await start($, surface)
       const ui = await mount($, surface)
-      await mainTurn($)
+      await mainTurn($, undefined, 'claude-fable-5-1')
       const btn = await ui.find({ key: 'model' })
       if (isDesktop) {
         expect(btn).toBeUndefined()
@@ -468,7 +478,8 @@ describe('band', () => {
       on('command.run', { command: 'model' }, async () => ({ text: 'Model updated' }))
       await start($, surface)
       const ui = await mount($, surface)
-      expect(await shownModel(ui, surface)).toBe('fable')
+      // The desktop app's own menu leaves the settings naming another model, so it shows none from them.
+      expect(await shownModel(ui, surface)).toBe(isDesktop ? undefined : 'fable')
       if (isDesktop) return
       await ui.press({ key: 'model' })
       await ui.press({ key: 'model:sonnet' })
@@ -483,6 +494,7 @@ describe('band', () => {
       await start($, surface)
       const ui = await mount($, surface)
       await mainTurn($)
+      await measure($, { window: 200_000, percent: 11 })
       expect(await shownModel(ui, surface)).toBe('opus-5-5[1m]')
       if (isDesktop) return
       await ui.press({ key: 'model' })
@@ -606,7 +618,7 @@ describe('band', () => {
       answering(on, 'Opus 5.5')
       await start($, surface)
       const ui = await mount($, surface)
-      await mainTurn($)
+      await mainTurn($, undefined, 'claude-fable-5-1')
       expect(await shownModel(ui, surface)).toBe('fable-5-1')
       await run($, 'model', 'opus')
       expect(await shownModel(ui, surface)).toBe('opus')
@@ -635,7 +647,7 @@ describe('band', () => {
       const { w } = world(on)
       await start($, surface)
       const ui = await mount($, surface)
-      await mainTurn($)
+      await mainTurn($, undefined, 'claude-fable-5-1')
       expect(await shownModel(ui, surface)).toBe('fable-5-1')
       w.model = 'claude-opus-5-5'
       await measure($, { window: 200_000, percent: 12 })
@@ -647,7 +659,7 @@ describe('band', () => {
       answering(on, 'Fable 5.1')
       await start($, surface)
       const ui = await mount($, surface)
-      await mainTurn($)
+      await mainTurn($, undefined, 'claude-fable-5-1')
       await run($, 'model', 'fable')
       expect(await shownModel(ui, surface)).toBe('fable-5-1')
       expect(await textOf(ui, cacheRe)).toBe(L('cache 60m'))
@@ -1088,9 +1100,11 @@ describe('band', () => {
     test(`${surface}: a narrow band keeps cache, ctx and Compact; a desktop drops nothing`, async ($, on) => {
       world(on, {}, TASK)
       await start($, surface)
+      // The desktop seeds no model: a response names it.
+      if (isDesktop) await mainTurn($, undefined, 'claude-fable-5-1')
       await measure($, { window: 200_000, percent: 60 }, [{ kind: 'five_hour', percentUsed: 61 }])
       const ui = await mount($, surface, { bodyColumns: 30 })
-      expect(await textOf(ui, cacheRe)).toBe(L('cache —'))
+      expect(await textOf(ui, cacheRe)).toBe(L(isDesktop ? 'cache 60m' : 'cache —'))
       expect(await textOf(ui, ctxRe)).toBe(L('ctx 60%'))
       expect(await ui.find({ key: 'compact' })).toBeDefined()
       if (isDesktop) {
@@ -1113,6 +1127,7 @@ describe('band', () => {
     test(`${surface}: Log drops first, then Clear, before the model`, async ($, on) => {
       world(on, {}, TASK)
       await start($, surface)
+      if (isDesktop) await mainTurn($, undefined, 'claude-fable-5-1')
       await measure($, { window: 200_000, percent: 60 })
       // `cache — │ fable-5-1 ▾ │ ctx 60% │ ELC-1591 3/5 ▶ Preview themes │ c: Compact  x: Clear  p: Progress  l: Log` is 107
       // cells; without Log 99, without Clear too 89.

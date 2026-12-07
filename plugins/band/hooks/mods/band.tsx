@@ -248,7 +248,8 @@ export function registerBand(on: On, options: PluginOptions): void {
     const focused = await read($, bandFocused)
     const unfolded = await read($, modelPicker)
     const acct = await read($, account)
-    if (u.ctxPct === null && u.rates.length === 0 && m === null && c.anchorMs === null) return next(e)
+    // A desktop session seeds no model: there the row draws once a session start refreshed (tick), from its start.
+    if ((now === 0 || e.surface !== 'desktop') && u.ctxPct === null && u.rates.length === 0 && m === null && c.anchorMs === null) return next(e)
 
     const isWorking = e.props.isWorking
     const snapshot = await read($, baseProgress)

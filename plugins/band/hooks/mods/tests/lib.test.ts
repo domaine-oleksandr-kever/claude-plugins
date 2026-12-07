@@ -374,6 +374,7 @@ describe('layout', () => {
     // The picker offers families, not dated ids: /model <alias> is the family's newest model.
     expect(modelFamily('claude-haiku-5-5')).toBe('haiku')
     expect(modelFamily('claude-opus-5-5[1m]')).toBe('opus')
+    expect(modelFamily('opus[1m]')).toBe('opus')
     expect(modelOptions('claude-opus-5-5').map(o => o.label)).toEqual(['fable', 'opus', 'sonnet', 'haiku'])
     expect(modelOptions('claude-opus-5-5').map(o => o.hotkey)).toEqual(['f', 'o', 's', 'h'])
     expect(modelOptions('claude-opus-5-5').map(o => o.current)).toEqual([false, true, false, false])

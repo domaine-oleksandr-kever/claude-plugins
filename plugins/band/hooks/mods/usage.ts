@@ -136,21 +136,56 @@ async function adoptModel($: $, m: string): Promise<void> {
   await logEvent($, 'model', m)
 }
 
-/** The settings model last seen, so only a change to it moves the atom. */
-let lastSettingsModel: string | null = null
+/** How long after a bare `/model` returns its dialog's pick, saved to the settings, is taken for this session's. */
+const DIALOG_MS = 2 * 60_000
+/**
+ * The dialog a bare `/model` of this session opened: open until `until` (clock ms), a pick taken from it or a
+ * main-thread response. `prev` as `modelRan` takes it; `saved` the settings model before the run.
+ */
+let dialog: { until: number; prev: string | null; saved: string | null } | null = null
+/** The session started on the desktop app, whose own model menu neither runs `/model` nor writes the settings. */
+let desktop = false
 
 /** Adopts `m` when the atom holds nothing or another family (a `[1m]` dropped), so an id of the same family stays. */
 async function adoptFamily($: $, m: string): Promise<void> {
   const current = await read($, model)
-  if (current === null || modelFamily(current.replace(/\[1m\]$/, '')) !== modelFamily(m)) await adoptModel($, m)
+  if (current === null || modelFamily(current) !== modelFamily(m)) await adoptModel($, m)
 }
 
-/** Follows a pick in the `/model` dialog through the settings it saves: a changed settings model goes to `adoptFamily`. */
-async function syncSettingsModel($: $): Promise<void> {
+/**
+ * Shows `family` after a switch. Caches are per model, so another family than the model before forfeits the warm
+ * one: `prev` ($.session.model() before the switch) once a response bound the session, else the model atom. A bound
+ * session keeps answering `prev` for a while, which no later reading may write back.
+ */
+async function switchFamily($: $, prev: string | null, family: string): Promise<void> {
+  const before = bound ? prev : await read($, model)
+  if (before && modelFamily(before) !== modelFamily(family)) {
+    if (bound) leftModel = before
+    await update($, cache, c => ({ ...c, isCold: true }))
+  }
+  await adoptFamily($, family)
+}
+
+/** Takes a settings model other than `saved` (the one before this session's `/model` run) for its pick: true when it did. */
+async function pickFromSettings($: $, prev: string | null, saved: string | null): Promise<boolean> {
   const s = await settingsModel($)
-  if (s === null || s === lastSettingsModel) return
-  lastSettingsModel = s
-  await adoptFamily($, s)
+  if (s === null || s === saved) return false
+  await switchFamily($, prev, s)
+  return true
+}
+
+/**
+ * Follows the pick in an open dialog of this session's bare `/model` through the settings it saves. The settings are
+ * shared by every session, so with no dialog open a change in them is another session's and is never read.
+ */
+async function syncSettingsModel($: $): Promise<void> {
+  const open = dialog
+  if (open === null) return
+  if ((await $.clock.now()) >= open.until) {
+    dialog = null
+    return
+  }
+  if (await pickFromSettings($, open.prev, open.saved)) dialog = null
 }
 
 /** The family a `/model` answer names: ``Set model to `Opus 5.5` (1M context) and saved …`` → `opus` (the name bare or quoted); null for any other text. */
@@ -160,23 +195,28 @@ function answeredFamily(text: string | undefined): string | null {
 }
 
 /**
- * Applies a `/model` run: the family its answer names, else `picked` (the band picker's alias), else the settings it
- * saved. Caches are per model, so another family than the model before the run forfeits the warm one: `prev`
- * ($.session.model() before the run) once a response bound the session, else the model atom. A bound session keeps
- * answering `prev` for a while, which the next measure must not write back.
+ * Applies a `/model` run with `prev` ($.session.model() before it): the family its answer names, else `picked` (the
+ * band picker's alias). A typed run whose answer names none (`typed`: `bare` without arguments, `saved` the settings
+ * model before it) shows the settings model it saved: a typed alias's at once, the pick in a bare run's dialog now or
+ * by a refresh within DIALOG_MS.
  */
-export async function modelRan($: $, prev: string | null, text: string | undefined, picked?: string): Promise<void> {
-  const answered = answeredFamily(text)
-  // The settings may still answer the old model right after: the reading taken now counts as seen.
-  if (answered !== null) lastSettingsModel = await settingsModel($)
-  const family = answered ?? picked ?? null
-  if (family === null) return syncSettingsModel($)
-  const before = bound ? prev : await read($, model)
-  if (before && modelFamily(before) !== modelFamily(family)) {
-    if (bound) leftModel = before
-    await update($, cache, c => ({ ...c, isCold: true }))
+export async function modelRan(
+  $: $,
+  prev: string | null,
+  text: string | undefined,
+  picked?: string,
+  typed?: { bare: boolean; saved: string | null },
+): Promise<void> {
+  dialog = null
+  const family = answeredFamily(text) ?? picked ?? null
+  if (family !== null) return switchFamily($, prev, family)
+  if (typed === undefined) return
+  if (!typed.bare) {
+    await pickFromSettings($, prev, typed.saved)
+    return
   }
-  await adoptFamily($, family)
+  dialog = { until: (await $.clock.now()) + DIALOG_MS, prev, saved: typed.saved }
+  await syncSettingsModel($)
 }
 
 const SAME_COMPACTION_MS = 30_000
@@ -339,6 +379,9 @@ async function refresh($: $): Promise<void> {
   await applyCompactFile($, now)
   await writeUsage($, withCost(toUsage(...(await $.session.usage().then(r => [r.context, r.rateLimits, r.cost] as const)))))
   void maybeFetchLimits($)
+  // A switch no `/model` run reported (the desktop app's model menu) shows within a tick, not at the next response.
+  const m = await sessionModel($)
+  if (m !== null) await adoptModel($, m)
   // A pick in the dialog a bare `/model` opens is saved after the command returns.
   await syncSettingsModel($).catch(() => undefined)
 }
@@ -440,8 +483,9 @@ function progressLine(p: unknown): { workId: string | null; branch: string | nul
 
 /**
  * Fills the atoms a fresh session starts without: the TTL (`seedsTtl` decides), the model (the session's once a
- * response bound it, else the settings' while the atom is empty) and the first usage reading. One throwing
- * session.start hook skips every band session.start hook: each $ call fails alone.
+ * response bound it, else the settings' while the atom is empty, except on the desktop, whose menu leaves the
+ * settings naming another model) and the first usage reading. One throwing session.start hook skips every band
+ * session.start hook: each $ call fails alone.
  */
 async function seed($: $, reloaded: boolean, forcedTtl: number | null): Promise<void> {
   if (seedsTtl(reloaded, forcedTtl, (await read($, cache).catch(() => CACHE_INIT)).ttlSource)) {
@@ -458,8 +502,8 @@ async function seed($: $, reloaded: boolean, forcedTtl: number | null): Promise<
   }
   let m = await sessionModel($)
   if (m === null) {
-    m = lastSettingsModel = await settingsModel($)
-    if ((await read($, model).catch(() => null)) !== null) m = null
+    m = await settingsModel($)
+    if (desktop || (await read($, model).catch(() => null)) !== null) m = null
   }
   if (m !== null) await update($, model, () => m).catch(() => undefined)
   await refresh($).catch(() => undefined)
@@ -479,7 +523,8 @@ export function registerUsage(on: On, options: PluginOptions): void {
     costShown = isOn(await $.env.get('BAND_COST').catch(() => undefined))
     endpointOn = (await $.env.get('BAND_USAGE_ENDPOINT').catch(() => undefined)) !== '0'
     bound = false
-    lastSettingsModel = null
+    dialog = null
+    desktop = e.surface === 'desktop'
     if (!reloaded) {
       const v = (await read($, info).catch(() => null))?.version ?? '?'
       await logEvent($, 'session', `start · band ${v}`, { kind: 'start', text: `band ${v}` })
@@ -537,6 +582,8 @@ export function registerUsage(on: On, options: PluginOptions): void {
       await update($, cache, c => ({ ...c, anchorMs: now, isCold: false }))
       await update($, tick, () => now)
       bound = true
+      // A prompt is sent only once the dialog of a bare `/model` closed: this response names its pick, if any.
+      dialog = null
       // A response names its model without the `[1m]` a pinned session id carries: that id stays.
       const answered = e.usage.model
       if (typeof answered === 'string' && answered && (await read($, model))?.replace(/\[1m\]$/, '') !== answered) await adoptModel($, answered)
@@ -600,8 +647,10 @@ export function registerUsage(on: On, options: PluginOptions): void {
   // A typed `/model <alias>` lands here on every login; the band picker's own run applies it in band.tsx.
   on('command.run', { command: 'model' }, async ($, e, next) => {
     const prev = await $.session.model().catch(() => null)
+    // Read before the run: a change another session saved earlier is not this run's pick.
+    const saved = await settingsModel($)
     const r = await next(e)
-    await modelRan($, prev, r.text).catch(() => undefined)
+    await modelRan($, prev, r.text, undefined, { bare: (e.args ?? '').trim() === '', saved }).catch(() => undefined)
     return r
   })
 

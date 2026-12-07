@@ -38,7 +38,11 @@ function world(on: On, env: Record<string, string> = {}) {
   on('session.usage', async () => ({ value: { startedAt: NOW, context: { window: 200_000 }, rateLimits: [] } }))
   on('session.surfaces', async () => ({ value: w.surfaces }))
   on('command.register', async (_$, e) => ({ value: { command: e.name } }))
-  on('command.run', { command: 'model' }, async () => ({ text: 'ok' }))
+  // A `/model` saves its alias to the settings as it runs.
+  on('command.run', { command: 'model' }, async (_$, e) => {
+    w.model = e.args
+    return { text: 'ok' }
+  })
   on('ui.panes', async () => ({ value: w.panes }))
   on('ui.open', async (_$, e) => {
     w.opens.push(e)
@@ -62,8 +66,7 @@ const run = ($: any, command: string, args = '') =>
 /** One `model` event per call: each `/model` run saves the other model to the settings band follows. */
 async function switches($: any, w: ReturnType<typeof world>, n: number): Promise<void> {
   for (let i = 0; i < n; i++) {
-    w.model = MODELS[i % 2]!
-    await $.command.run({ command: 'model', args: w.model })
+    await $.command.run({ command: 'model', args: MODELS[i % 2]! })
   }
 }
 

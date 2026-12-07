@@ -46,7 +46,11 @@ function world(on: On, env: Record<string, string | undefined> = {}) {
   on('session.end', async (_$, e) => ({ sessionId: e.sessionId }))
   on('command.register', async (_$, e) => ({ value: { command: e.name } }))
   on('settings.read', async () => ({ value: { model: w.model } }))
-  on('command.run', { command: 'model' }, async () => ({ text: 'ok' }))
+  // A `/model` saves its alias to the settings as it runs.
+  on('command.run', { command: 'model' }, async (_$, e) => {
+    w.model = e.args
+    return { text: 'ok' }
+  })
   on('ui.toast', async (_$, e) => {
     w.toasts.push(e.text)
     return { value: undefined }
@@ -55,10 +59,7 @@ function world(on: On, env: Record<string, string | undefined> = {}) {
 }
 
 const start = ($: any) => $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-const switchTo = ($: any, w: ReturnType<typeof world>, m: string) => {
-  w.model = m
-  return $.command.run({ command: 'model', args: m })
-}
+const switchTo = ($: any, m: string) => $.command.run({ command: 'model', args: m })
 const pathOf = (w: ReturnType<typeof world>, dir = `${w.home}/.claude/domaine/log`) => `${dir}/${w.sid}/band.jsonl`
 const linesOf = (text: string | undefined) => (text ?? '').split('\n').filter(Boolean).map(l => JSON.parse(l))
 
@@ -67,7 +68,7 @@ describe('band.jsonl', () => {
     const w = world(on)
     await start($)
     await w.clock.advance(60_000)
-    await switchTo($, w, 'claude-opus-5-5')
+    await switchTo($, 'claude-opus-5-5')
     const path = pathOf(w)
     expect(w.writes.map(x => x.path)).toEqual([path, path])
     expect(linesOf(w.files[path])).toEqual([
@@ -82,7 +83,7 @@ describe('band.jsonl', () => {
   test('every write is the whole file, oldest first; /clear adds `session clear`', async ($, on) => {
     const w = world(on)
     await start($)
-    await switchTo($, w, 'claude-opus-5-5')
+    await switchTo($, 'claude-opus-5-5')
     await $.session.end({ reason: 'clear', sessionId: w.sid, resume: {} } as any)
     expect(w.writes.map(x => linesOf(x.text).map(l => `${l.kind} ${l.text}`))).toEqual([
       ['start band 9.9.9'],
@@ -96,7 +97,7 @@ describe('band.jsonl', () => {
     await start($)
     const first = pathOf(w)
     w.sid = `${w.sid}-next`
-    await switchTo($, w, 'claude-opus-5-5')
+    await switchTo($, 'claude-opus-5-5')
     expect(linesOf(w.files[first]).map(l => l.kind)).toEqual(['start'])
     expect(linesOf(w.files[pathOf(w)]).map(l => [l.session, l.kind, l.text])).toEqual([
       [w.sid, 'start', 'band 9.9.9'],
@@ -110,7 +111,7 @@ describe('band.jsonl', () => {
     const old = pathOf(w)
     await $.session.end({ reason: 'clear', sessionId: w.sid, resume: {} } as any)
     w.sid = `${w.sid}-cleared`
-    await switchTo($, w, 'claude-opus-5-5')
+    await switchTo($, 'claude-opus-5-5')
     expect(linesOf(w.files[old]).map(l => `${l.kind} ${l.text}`)).toEqual(['start band 9.9.9', 'session clear'])
     expect(linesOf(w.files[pathOf(w)]).map(l => `${l.kind} ${l.text}`)).toEqual(['start band 9.9.9', 'model claude-opus-5-5'])
   })
@@ -141,7 +142,7 @@ describe('band.jsonl', () => {
     const path = pathOf(w)
     w.files[path] = `${fileLine(T0 - 1000, '9.9.8', w.sid, 'start', 'band 9.9.8')}\n`
     await start($)
-    await switchTo($, w, 'claude-opus-5-5')
+    await switchTo($, 'claude-opus-5-5')
     expect(linesOf(w.files[path]).map(l => `${l.kind} ${l.text}`)).toEqual(['start band 9.9.8', 'model claude-opus-5-5'])
     // The list is this process's own and still opens with its start line.
     expect(await logged($)).toEqual(['session start · band 9.9.9', 'model claude-opus-5-5'])
@@ -151,7 +152,7 @@ describe('band.jsonl', () => {
     const w = world(on)
     await start($)
     await start($)
-    await switchTo($, w, 'claude-opus-5-5')
+    await switchTo($, 'claude-opus-5-5')
     expect(linesOf(w.files[pathOf(w)]).map(l => l.kind)).toEqual(['start', 'model'])
   })
 
@@ -170,7 +171,7 @@ describe('band.jsonl', () => {
   test('no HOME and no DOMAINE_LOG_DIR → no file, no toast; the list still fills', async ($, on) => {
     const w = world(on, { HOME: undefined })
     await start($)
-    await switchTo($, w, 'claude-opus-5-5')
+    await switchTo($, 'claude-opus-5-5')
     expect(w.writes).toEqual([])
     expect(w.toasts).toEqual([])
     expect(await logged($)).toEqual(['session start · band 9.9.9', 'model claude-opus-5-5'])
@@ -179,7 +180,7 @@ describe('band.jsonl', () => {
   test('BAND_EVENT_LOG=0 → neither the file nor the list', async ($, on) => {
     const w = world(on, { BAND_EVENT_LOG: '0' })
     await start($)
-    await switchTo($, w, 'claude-opus-5-5')
+    await switchTo($, 'claude-opus-5-5')
     expect(w.writes).toEqual([])
     expect(await logged($)).toEqual([])
   })
@@ -188,13 +189,13 @@ describe('band.jsonl', () => {
     const w = world(on)
     w.writeError = 'EACCES: permission denied'
     await start($)
-    await switchTo($, w, 'claude-opus-5-5')
+    await switchTo($, 'claude-opus-5-5')
     // A throwing test hook is skipped, so the engine's own refusal is the reason band sees.
     expect(w.toasts.filter(t => t.startsWith('band:'))).toEqual([expect.stringMatching(/^band: event log not written: \S/)])
     expect(await logged($)).toEqual(['session start · band 9.9.9', 'model claude-opus-5-5'])
     // Once writes work again, the lines that failed are in the file too.
     w.writeError = null
-    await switchTo($, w, 'claude-fable-5-1')
+    await switchTo($, 'claude-fable-5-1')
     expect(linesOf(w.files[pathOf(w)]).map(l => l.kind)).toEqual(['start', 'model', 'model'])
   })
 })

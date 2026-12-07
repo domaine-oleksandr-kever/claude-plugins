@@ -352,35 +352,191 @@ describe('the model atom before and after the first response', () => {
     expect(await logged($)).toEqual(['session start · band 9.9.9', 'model claude-opus-5-5'])
   })
 
-  test('a pick in the /model dialog shows by the next 30 s refresh', async ($, on) => {
-    const { w, clock } = world(on)
-    w.settings = { model: 'sonnet' }
-    await start($)
-    w.settings = { model: 'opus' }
-    await clock.advance(30_000)
-    expect((await peek($)).model).toBe('opus')
-  })
-
-  test('another family saved over a known id is adopted once; an unchanged setting writes nothing more', async ($, on) => {
-    const { w, clock } = world(on)
-    w.settings = { model: 'opus' }
-    w.model = 'claude-opus-5-5'
-    await start($)
-    await mainTurn($, undefined, 'claude-opus-5-5')
-    w.settings = { model: 'opusplan' }
-    await clock.advance(30_000)
-    expect((await peek($)).model).toBe('opusplan')
-    await mainTurn($, undefined, 'claude-opus-5-5')
-    await clock.advance(30_000)
-    expect((await peek($)).model).toBe('claude-opus-5-5')
-    expect(await logged($)).toEqual(['session start · band 9.9.9', 'model claude-opus-5-5', 'model opusplan', 'model claude-opus-5-5'])
-  })
-
   /** A host whose `/model` answers `text` and leaves the settings as they were. */
   const answering = (on: any, text: string) => on('command.run', { command: 'model' }, async () => ({ text }))
   const SONNET = 'Set model to `Sonnet 5.5` and saved as your default for new sessions'
 
-  test('a /model answer names the family at once; stale settings, then their catching up, change nothing; a later setting does', async ($, on) => {
+  test('a pick in the dialog of this session\'s bare /model shows by the next 30 s refresh; a later setting does not', async ($, on) => {
+    const { w, clock } = world(on)
+    answering(on, '')
+    w.settings = { model: 'sonnet' }
+    await start($)
+    await run($, 'model')
+    expect((await peek($)).model).toBe('sonnet')
+    w.settings = { model: 'opus' }
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('opus')
+    w.settings = { model: 'haiku' }
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('opus')
+    expect(await logged($)).toEqual(['session start · band 9.9.9', 'model opus'])
+  })
+
+  test('a bare /model dialog closed with no pick: a setting saved past its window is not this session\'s', async ($, on) => {
+    const { w, clock } = world(on)
+    answering(on, '')
+    w.settings = { model: 'sonnet' }
+    await start($)
+    await run($, 'model')
+    await clock.advance(3 * MIN)
+    w.settings = { model: 'opus' }
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('sonnet')
+  })
+
+  test('another session\'s /model saving the settings leaves the model alone, before and after the first response', async ($, on) => {
+    const { w, clock } = world(on)
+    w.settings = { model: 'opus' }
+    w.model = 'claude-opus-5-5'
+    await start($)
+    w.settings = { model: 'fable' }
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('opus')
+    await mainTurn($, undefined, 'claude-opus-5-5')
+    w.settings = { model: 'haiku' }
+    await clock.advance(30_000)
+    await clock.advance(30_000)
+    expect([(await peek($)).model, (await peekCache($)).isCold]).toEqual(['claude-opus-5-5', false])
+    expect(await logged($)).toEqual(['session start · band 9.9.9', 'model claude-opus-5-5'])
+  })
+
+  test('a bare /model closed with no pick leaves the model alone, though another session saved the settings before it', async ($, on) => {
+    const { w, clock } = world(on)
+    answering(on, '')
+    w.settings = { model: 'opus' }
+    w.model = 'claude-opus-5-5'
+    await start($)
+    await mainTurn($, undefined, 'claude-opus-5-5')
+    await clock.advance(30_000)
+    w.settings = { model: 'fable' }
+    await clock.advance(10_000)
+    await run($, 'model')
+    await clock.advance(30_000)
+    expect([(await peek($)).model, (await peekCache($)).isCold]).toEqual(['claude-opus-5-5', false])
+  })
+
+  test('a typed /model whose answer names no model opens no dialog: a later setting is another session\'s', async ($, on) => {
+    const { w, clock } = world(on)
+    answering(on, "Model 'bogus' not found")
+    w.settings = { model: 'opus' }
+    w.model = 'claude-opus-5-5'
+    await start($)
+    await mainTurn($, undefined, 'claude-opus-5-5')
+    await run($, 'model', 'bogus')
+    w.settings = { model: 'fable' }
+    await clock.advance(30_000)
+    await clock.advance(30_000)
+    expect([(await peek($)).model, (await peekCache($)).isCold]).toEqual(['claude-opus-5-5', false])
+  })
+
+  test('a dialog pick of the [1m] alias of the family the session runs keeps the id and the warm cache', async ($, on) => {
+    const { w, clock } = world(on)
+    answering(on, '')
+    w.settings = { model: 'opus' }
+    w.model = 'claude-opus-5-5'
+    await start($)
+    await mainTurn($, undefined, 'claude-opus-5-5')
+    await run($, 'model')
+    w.settings = { model: 'opus[1m]' }
+    await clock.advance(30_000)
+    expect([(await peek($)).model, (await peekCache($)).isCold]).toEqual(['claude-opus-5-5', false])
+  })
+
+  test('a response on the dialog\'s pick before the next refresh closes the dialog: the cache it wrote stays warm', async ($, on) => {
+    const { w, clock } = world(on)
+    answering(on, '')
+    w.settings = { model: 'sonnet' }
+    w.model = 'claude-sonnet-5-5'
+    await start($)
+    await mainTurn($, undefined, 'claude-sonnet-5-5')
+    await run($, 'model')
+    w.settings = { model: 'haiku' }
+    w.model = 'claude-haiku-5-5'
+    await clock.advance(5_000)
+    await mainTurn($, undefined, 'claude-haiku-5-5')
+    await clock.advance(30_000)
+    expect([(await peek($)).model, (await peekCache($)).isCold]).toEqual(['claude-haiku-5-5', false])
+  })
+
+  test('a dialog pick of the model another session already saved changes no setting: the first response names it', async ($, on) => {
+    const { w, clock } = world(on)
+    answering(on, '')
+    w.settings = { model: 'opus' }
+    await start($)
+    w.settings = { model: 'fable' }
+    await clock.advance(30_000)
+    await run($, 'model')
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('opus')
+    await mainTurn($, undefined, 'claude-fable-5-1')
+    expect((await peek($)).model).toBe('claude-fable-5-1')
+  })
+
+  test('a dialog pick of another family once bound: the cache goes cold and the refreshes ignore the old id the session still answers', async ($, on) => {
+    const { w, clock } = world(on)
+    answering(on, '')
+    w.settings = { model: 'sonnet' }
+    w.model = 'claude-sonnet-5-5'
+    await start($)
+    await mainTurn($, undefined, 'claude-sonnet-5-5')
+    await run($, 'model')
+    w.settings = { model: 'haiku' }
+    await clock.advance(30_000)
+    expect([(await peek($)).model, (await peekCache($)).isCold]).toEqual(['haiku', true])
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('haiku')
+    w.model = 'claude-haiku-5-5'
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('claude-haiku-5-5')
+    expect(await logged($)).toEqual(['session start · band 9.9.9', 'model claude-sonnet-5-5', 'model haiku', 'model claude-haiku-5-5'])
+  })
+
+  test('a switch no /model run reports (the desktop menu) shows by the next refresh once a response bound the session, not before', async ($, on) => {
+    const { w, clock } = world(on)
+    w.settings = { model: 'opus' }
+    w.model = 'claude-sonnet-5-5'
+    await start($)
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('opus')
+    w.model = 'claude-opus-5-5'
+    await mainTurn($, undefined, 'claude-opus-5-5')
+    w.model = 'claude-sonnet-5-5'
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('claude-sonnet-5-5')
+    await clock.advance(30_000)
+    expect(await logged($)).toEqual(['session start · band 9.9.9', 'model claude-opus-5-5', 'model claude-sonnet-5-5'])
+  })
+
+  test('a typed /model to another family: the refreshes ignore the old id the session still answers until it answers the new one', async ($, on) => {
+    const { w, clock } = world(on)
+    answering(on, 'Set model to `Haiku 5.5` and saved as your default for new sessions')
+    w.model = 'claude-sonnet-5-5'
+    w.settings = { model: 'sonnet' }
+    await start($)
+    await mainTurn($, undefined, 'claude-sonnet-5-5')
+    await run($, 'model', 'haiku')
+    await clock.advance(30_000)
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('haiku')
+    w.model = 'claude-haiku-5-5'
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBe('claude-haiku-5-5')
+    expect(await logged($)).toEqual(['session start · band 9.9.9', 'model claude-sonnet-5-5', 'model haiku', 'model claude-haiku-5-5'])
+  })
+
+  test('desktop: no model from the settings at start; the first response names it', async ($, on) => {
+    const { w, clock } = world(on)
+    w.surfaces = ['desktop']
+    w.settings = { model: 'fable' }
+    w.model = 'claude-sonnet-5-5'
+    await start($, 'desktop')
+    await clock.advance(30_000)
+    expect((await peek($)).model).toBeNull()
+    await mainTurn($, undefined, 'claude-opus-5-5')
+    expect((await peek($)).model).toBe('claude-opus-5-5')
+  })
+
+  test('a /model answer names the family at once; stale settings, their catching up and a later setting change nothing', async ($, on) => {
     const { w, clock } = world(on)
     answering(on, SONNET)
     w.settings = { model: 'opus' }
@@ -394,8 +550,8 @@ describe('the model atom before and after the first response', () => {
     expect((await peek($)).model).toBe('sonnet')
     w.settings = { model: 'haiku' }
     await clock.advance(30_000)
-    expect((await peek($)).model).toBe('haiku')
-    expect(await logged($)).toEqual(['session start · band 9.9.9', 'model sonnet', 'model haiku'])
+    expect((await peek($)).model).toBe('sonnet')
+    expect(await logged($)).toEqual(['session start · band 9.9.9', 'model sonnet'])
   })
 
   test('before any response a /model compares with the shown model, not the process default the session answers', async ($, on) => {

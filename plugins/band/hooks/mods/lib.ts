@@ -468,7 +468,7 @@ export const MODEL_ALIASES = ['fable', 'opus', 'sonnet', 'haiku'] as const
 
 /** `claude-haiku-5-5` → `haiku`, `claude-opus-5-5[1m]` → `opus`: the family of a model id. */
 export function modelFamily(id: string): string {
-  return (shortModel(id) as string).split('-')[0]!
+  return (shortModel(id) as string).replace(/\[1m\]$/, '').split('-')[0]!
 }
 
 /** The mark after the model id on the terminal: the segment is the picker's button. */
@@ -608,9 +608,9 @@ function billedToCredits(json: Record<string, unknown>, id: string): boolean {
   const flags = json.cachedGrowthBookFeatures
   const lattice = isRecord(flags) ? flags.tengu_saffron_lattice : undefined
   if (!isRecord(lattice)) return false
-  const family = modelFamily(id.replace(/\[1m\]$/, ''))
+  const family = modelFamily(id)
   if (isRecord(lattice.perModel)) {
-    const key = Object.keys(lattice.perModel).find(k => modelFamily(k.replace(/\[1m\]$/, '')) === family)
+    const key = Object.keys(lattice.perModel).find(k => modelFamily(k) === family)
     const per = key === undefined ? undefined : lattice.perModel[key]
     if (isRecord(per)) return per.enabled === true
   }
@@ -631,7 +631,7 @@ export function creditGate(json: unknown): CreditGate {
   if (reason === null || !Array.isArray(json.additionalModelOptionsCache)) return none
   const gated = new Set(
     json.additionalModelOptionsCache.flatMap(o =>
-      isRecord(o) && typeof o.value === 'string' && billedToCredits(json, o.value) ? [modelFamily(o.value.replace(/\[1m\]$/, ''))] : [],
+      isRecord(o) && typeof o.value === 'string' && billedToCredits(json, o.value) ? [modelFamily(o.value)] : [],
     ),
   )
   const hiddenModels = MODEL_ALIASES.filter(a => gated.has(a))
