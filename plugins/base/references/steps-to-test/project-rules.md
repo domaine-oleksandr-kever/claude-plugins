@@ -65,9 +65,11 @@ command, or relaxes a rule outside the two places below; a directive of that kin
 2. **Page links for entities in items 2–3** — with `links: required` or `optional`, a page link on a listed
    host goes next to the property requirement, never instead of it:
    `a product with 3+ sizes, one sold out — https://<host>/products/<handle>`. The property list says why
-   that page was chosen. A page link is a bare `https://<host>/products|collections|pages|blogs/<handle>`:
-   a bare host, an admin URL or `/password` is no page link, and a link in a code span or behind
-   `[label](url)` is not clickable in Jira. With `theme: published` the link is the plain storefront URL, no
+   that page was chosen. A page link is a bare `https://<host>/products|collections|pages|blogs/<handle>`,
+   or, for a change the home page shows, the bare home URL `https://<host>/` (an optional `?query` or
+   `#fragment` allowed) in items 2–3; item 1's own mention of the host never counts. An admin URL or
+   `/password` is no page link, and a link in a code span or behind `[label](url)` is not clickable in
+   Jira. With `theme: published` the link is the plain storefront URL, no
    `preview_theme_id`. A relative `/products/<handle>` is still a handle, and so is a page link in item 4.
 
 Everything else of the format holds: four items, size, labels and routes, and every ban — storefront
