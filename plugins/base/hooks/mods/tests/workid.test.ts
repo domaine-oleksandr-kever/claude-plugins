@@ -25,9 +25,14 @@ describe('work id', () => {
     expect(slugFromBranch(null)).toBeNull()
   })
 
-  test('ticketKeys: a known project or a /browse/ URL corroborates a key, the most recent first', () => {
+  test('ticketKeys: a known project or a /browse/ URL corroborates a key, most mentions first, ties by first mention', () => {
     const known = new Set(['ABC'])
-    expect(ticketKeys('see ABC-77, then UTF-8 and ABC-1591', known)).toEqual(['ABC-1591', 'ABC-77'])
+    expect(ticketKeys('see ABC-77, then UTF-8 and ABC-1591', known)).toEqual(['ABC-77', 'ABC-1591'])
+    expect(ticketKeys('ABC-1591', known)).toEqual(['ABC-1591'])
+    expect(ticketKeys('ABC-1 vs ABC-2, ABC-2 and ABC-3, then SHA-256 SHA-256 UTF-8', known)).toEqual(['ABC-2', 'ABC-1', 'ABC-3'])
+    const brief = 'Задача: ELC-2420 (новый блок) — план в .claude/tasks/ELC-2420/notes.md, учти ограничения из ELC-1990 и ELC-1758'
+    expect(ticketKeys(brief, new Set(['ELC']))[0]).toBe('ELC-2420')
+    expect(ticketKeys(brief, new Set(['ELC']))).toEqual(['ELC-2420', 'ELC-1990', 'ELC-1758'])
     expect(ticketKeys('format as ISO-8601, save as UTF-8, hash SHA-256', known)).toEqual([])
     expect(ticketKeys('https://x.atlassian.net/browse/XYZ-9 look', known)).toEqual(['XYZ-9'])
     expect(ticketKeys('https://x.atlassian.net/BROWSE/XYZ-9', new Set())).toEqual(['XYZ-9'])

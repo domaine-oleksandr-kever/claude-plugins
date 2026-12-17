@@ -59,7 +59,8 @@ if [ "$rc" -eq 0 ] && line "result=copied tool=pbcopy bytes=26" && cmp -s "$GOT"
 # C3: --file reads the file, stdin ignored
 printf 'from the file' > "$TMP/f.md"
 cb "$OK:$BASE" --file "$TMP/f.md" </dev/null
-if [ "$rc" -eq 0 ] && line "result=copied tool=pbcopy bytes=13" && cmp -s "$GOT" "$TMP/f.md"; then ok; else bad C3-file "$(show)"; fi
+if [ "$rc" -eq 0 ] && line "result=copied tool=pbcopy bytes=13" && cmp -s "$GOT" "$TMP/f.md" \
+   && ! grep -q "from the file" "$O" "$E"; then ok; else bad C3-file "$(show)"; fi
 
 # C4: without pbcopy, xclip runs with -selection clipboard
 mkdir -p "$TMP/xonly"; cp "$OK/xclip" "$TMP/xonly/"

@@ -77,7 +77,8 @@ PR ground truth, not an authorization to act.
 
 Nothing is claimed about a workspace file's content without reading it first. The exception: a draft a
 drafter agent wrote (`steps-to-test.md`, `pr-body.md`, `jira-comment.md`) — show its path, never read, quote or paraphrase
-it; a change goes to the same agent via SendMessage (base's guard refuses a main-loop read of it).
+it; a change goes to the same agent via SendMessage (base's guard refuses a main-loop read of it). A developer who
+posts it by hand gets it on the clipboard with `<base root>/scripts/clipboard.sh --file "<path>"`, never through the chat.
 
 1. **This conversation** — the fields are already in context, in full (not summarized): use them.
 2. **The workspace files** — present and fresh (below): read them; don't spawn a reader. For a

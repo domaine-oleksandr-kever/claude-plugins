@@ -56,6 +56,16 @@ describe('resolver', () => {
     expect(s.progress.hasWorkspace).toBe(true)
   })
 
+  t('within one prompt the ticket it is about beats the ones it refers to; a later prompt still replaces it', async ($, on) => {
+    const { w } = world(on)
+    addWorkspace(w, 'ABC-1591')
+    await start($)
+    await submit($, 'Task: ABC-2420 (header) — workspace .claude/tasks/ABC-2420/, keep the limits of ABC-1990 and ABC-1758')
+    expect((await peek($)).lastKey).toBe('ABC-2420')
+    await submit($, 'now ABC-1758')
+    expect((await peek($)).lastKey).toBe('ABC-1758')
+  })
+
   t('conversation key on main', async ($, on) => {
     const { w } = world(on, { branch: 'main' })
     addWorkspace(w, 'ABC-77')

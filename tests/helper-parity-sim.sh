@@ -118,7 +118,7 @@ const ts = await import(pathToFileURL(tsPath).href);
 const branches = [null, '', 'main', 'HEAD', 'feature/ABC-1591-x', 'fix/UTF-8-encoding', 'abc-12', 'A-1', 'AB-12345678', 'x/ABCDEFGHIJK-1', 'feat/ABCDEFGHIJ-1', 'ABC-1/DEF-2'];
 const ids = ['ABC-1591', 'header-logo', 'abc-1', 'ABCDEFGHIJ-1234567', 'A1-1', 'ABC-', 'ABC-1x'];
 const dirs = [[], ['ABC-77', 'header-logo', 'XY-1'], ['ABC-1', 'ABC-2', 'not a key']];
-const texts = ['', 'ABC-77 is merged, now start ABC-78', 'save it as UTF-8 and SHA-256', 'https://x.atlassian.net/browse/XYZ-9 and ABC-1', 'ISO-8601 XY-1 xy-2 ABC-77ABC-78', 'browse/QQ-5'];
+const texts = ['', 'ABC-77 is merged, now start ABC-78', 'save it as UTF-8 and SHA-256', 'https://x.atlassian.net/browse/XYZ-9 and ABC-1', 'ISO-8601 XY-1 xy-2 ABC-77ABC-78', 'browse/QQ-5', 'ABC-1 then ABC-2, .claude/tasks/ABC-2/ and XY-1'];
 const out = [];
 const same = (name, arg, a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) out.push(`d\tbase\t${name}(${JSON.stringify(arg)}) differs`); };
 for (const b of branches) same('keyFromBranch', b, cjs.keyFromBranch(b), ts.keyFromBranch(b));

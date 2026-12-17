@@ -6528,7 +6528,7 @@ assert_absent DH13-no-module-ctx "$(dh_ctx)" "edit delegation"
 assert_eq DH13-no-module-quiet "$dh_rc:$(cat "$DH_ERR")" "0:"
 
 # DHT: title.cjs — `start` (SessionStart, 3rd command) titles from a corroborated branch key, `prompt` (UserPromptSubmit)
-# from the most recent corroborated ticket a person's prompt names; one shot per session id through title.json.
+# from the corroborated ticket a person's prompt names most (ties: the first named); one shot per session id through title.json.
 TP="$DH/titleproj"; rm -rf "$TP"; mkdir -p "$TP/.claude/tasks/ABC-77" "$TP/.claude/tasks/ABC-1591" "$TP/sub"
 git -C "$TP" init -q && git -C "$TP" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
 printf '# ABC-1591 — Header logo\n\nbody\n' > "$TP/.claude/tasks/ABC-1591/ticket.md"
@@ -6593,8 +6593,8 @@ for src in system loop_wakeup schedule_wakeup poll_event; do
   ti_prompt t-p 'ABC-77 finished' "\"source\":\"$src\""
   assert_eq "DHP2-$src-ignored" "$dh_rc|$DH_OUT" "0|"
 done
-ti_prompt t-p 'ABC-77 is merged, now start ABC-78' '"source":"user"'
-assert_eq DHP3-most-recent "$dh_rc|$(ti_title)|$(dh_evt)|$(cat "$DH_ERR")" "0|ABC-78|UserPromptSubmit|"
+ti_prompt t-p 'ABC-77 is merged, now start ABC-78 in .claude/tasks/ABC-78/' '"source":"user"'
+assert_eq DHP3-most-mentioned "$dh_rc|$(ti_title)|$(dh_evt)|$(cat "$DH_ERR")" "0|ABC-78|UserPromptSubmit|"
 assert_eq DHP3-file "$(ti_by t-p)" "base|ABC-78|t-p|number"
 ti_prompt t-p 'ABC-1591 now' '"source":"user"'
 assert_eq DHP4-second-prompt "$DH_OUT" ""

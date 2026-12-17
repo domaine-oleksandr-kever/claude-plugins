@@ -4,8 +4,8 @@
 // X or cheaper, `/base-edit-direct` for this session id, BASE_GUARD=0. No marker or no `edit.model` = no edit guard, no
 // count. Apart from that, whenever base runs: a main-loop read of a drafter's draft (`.claude/tasks/<id>/steps-to-test.md`,
 // `pr-body.md`, `jira-comment.md`: Read, Grep, slim view, or a Bash command naming one outside drafter-check, a
-// printf/echo receipt piped into it, gh --body-file, test, ls, a count-only `wc -c < draft` or a write to it) is refused on any model; only
-// BASE_GUARD=0 lifts it.
+// printf/echo receipt piped into it, gh --body-file, test, ls, a count-only `wc -c < draft`, a clipboard copy or a write to it)
+// is refused on any model, and so is a paste that prints the clipboard once a draft went onto it; only BASE_GUARD=0 lifts it.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { BaseEvent, BaseEventKind, BaseMainEdits } from '../../../types'
@@ -33,10 +33,21 @@ const DRAFT_ARG = /(?:\.claude\/tasks\/[^\s'"/]+|\$\{?\w+\}?)\/(?:steps-to-test|
 // the sanctioned consumers of a draft path: the checker, gh's --body-file, an existence test, a listing
 const DRAFT_OK = /drafter-check\.cjs\b|\bgh\s+pr\s+(?:create|edit)\b[^\n]*--body-file|^\s*(?:test|\[)\s+-[sef]\s|^\s*ls\b/
 const CHECKER = /drafter-check\.cjs\b/
+const DRAFT_PATH = String.raw`(?:[^\s'"\`$()<>;|&\\]|\$\{?\w+\}?)*${DRAFT_ARG.source}`
+// the rest of a stage whose stdin is one draft and nothing else
+const STDIN_DRAFT = String.raw`\s*<\s*(['"]?)${DRAFT_PATH}\1\s*$`
 // a whole stage that prints only counts of one draft on stdin (`wc -c < path`): a file argument would print its path too
-const COUNT = new RegExp(String.raw`^\s*wc(?:\s+-[clwm]+)+\s*<\s*(['"]?)(?:[^\s'"\`$()<>;|&\\]|\$\{?\w+\}?)*${DRAFT_ARG.source}\1\s*$`)
+const COUNT = new RegExp(String.raw`^\s*wc(?:\s+-[clwm]+)+${STDIN_DRAFT}`)
+// a whole stage that puts one draft on the clipboard and prints none of it: `pbcopy < path`, base's `clipboard.sh --file path`
+const COPY = new RegExp(String.raw`^\s*(?:pbcopy${STDIN_DRAFT}|(?:bash\s+)?(['"]?)[^\s'"\`$()<>;|&\\]*\/base(?:@[\w.-]+)?\/(?:[^\s'"/]+\/)?scripts\/clipboard\.sh\2\s+--file\s+(['"]?)${DRAFT_PATH}\3\s*$)`)
+// what prints the clipboard; once a draft is on it only a count (`pbpaste | wc -c`) is no read
+const PASTE = /\b(?:pbpaste|wl-paste)\b|\bx(?:clip|sel)\b[^;&|\n]*\s-(?:o|-output)\b/
+const PASTE_COUNT = /(?:^|[;&|\n(])\s*(?:pbpaste|wl-paste)\s*\|\s*wc(?:\s+-[clwm]+)+\s*(?=$|[;&|\n)])/g
+const COPIES = /\bpbcopy\b|\bclipboard\.sh\b/
+const pastes = (command: string) =>
+  (command.match(new RegExp(PASTE.source, 'g'))?.length ?? 0) > (wcRebound(command) ? 0 : command.match(PASTE_COUNT)?.length ?? 0)
 // what can rebind `wc` under any spelling of its name (a function, alias, hash or zsh table entry, sourced or eval'd code,
-// a trap, a builtin, a variable set by name) or move PATH: any of it voids the count exemption for the whole command
+// a trap, a builtin, a variable set by name) or move PATH: any of it voids the count and copy exemptions for the whole command
 const WC_REBOUND = new RegExp(String.raw`\(\s*\)|\b(?:function|alias|hash|eval|source|trap|enable|autoload|zmodload|read|mapfile|readarray|declare|typeset|let|getopts)\b|\bprintf\s+-v\b|(?:^|[;&|\n({])\s*\.\s|\w\[[^\]]*\]\+?=|\b(?:PATH|path)\b|\$\{[^}]*=|\b(?:export|local|readonly)\s+(?:-\S+\s+)*["'$\\]`)
 const WC_WORD = /(?<![\w-])wc\b/g
 const WC_HEAD = /(?:^|[;&|\n])\s*wc\s+-/g
@@ -78,8 +89,9 @@ export const editRefusal = (model: string) =>
 
 export const draftRefusal = (rel: string) =>
   `base drafter rule: ${rel} is a drafter agent's draft — never read, quote or paraphrase it. Show its path; a change ` +
-  `goes to the same agent via SendMessage, and jira-writer / gh pr create --body-file take the path; writing your own ` +
-  `approved text to it (\`cat > path <<'EOF'\`) and a count alone (\`wc -c < path\`) are no read. Refused on ` +
+  `goes to the same agent via SendMessage, and jira-writer / gh pr create --body-file take the path; the developer gets ` +
+  `it on the clipboard with <base root>/scripts/clipboard.sh --file path; writing your own approved text to it ` +
+  `(\`cat > path <<'EOF'\`) and a count alone (\`wc -c < path\`, \`pbpaste | wc -c\`) are no read. Refused on ` +
   `any model and after /base-edit-direct too; only BASE_GUARD=0 lifts it.`
 
 const mainEdits = atom({ plugin: 'base', key: 'mainEdits' } as const, null as BaseMainEdits | null)
@@ -157,8 +169,11 @@ async function modelFor($: $, sid: string): Promise<string | null> {
 export function shellReadsDraft(command: string): boolean {
   const vars = new Map<string, string>()
   const expand = (s: string) => s.replace(/\$\{?(\w+)\}?/g, (m, v: string) => vars.get(v) ?? m)
-  const counts = wcRebound(command) ? () => false : (seg: string) => COUNT.test(seg) && !/\$\(|`/.test(seg)
-  return splitUnquoted(withoutHeredocs(command), SEGMENT_SEP).some(raw => {
+  let copied = false
+  const exempt = wcRebound(command)
+    ? () => false
+    : (seg: string) => !/\$\(|`/.test(seg) && (COUNT.test(seg) || (COPY.test(seg) && (copied = true)))
+  const reads = splitUnquoted(withoutHeredocs(command), SEGMENT_SEP).some(raw => {
     // a draft path parked in a variable is no read; its later use is matched with the value substituted
     if (ASSIGN_ONLY.test(raw)) {
       for (const [, name, value] of raw.matchAll(ASSIGN)) vars.set(name, expand(value.replace(/^(['"])(.*)\1$/, '$2')))
@@ -166,8 +181,9 @@ export function shellReadsDraft(command: string): boolean {
     }
     const stages = splitUnquoted(expand(raw), STAGE_SEP)
     const last = stages.map(seg => CHECKER.test(seg)).lastIndexOf(true)
-    return stages.some((seg, i) => DRAFT_ARG.test(seg.replace(DRAFT_WRITE, '')) && !DRAFT_OK.test(seg) && !counts(seg) && !(i < last && RECEIPT(seg)))
+    return stages.some((seg, i) => DRAFT_ARG.test(seg.replace(DRAFT_WRITE, '')) && !DRAFT_OK.test(seg) && !exempt(seg) && !(i < last && RECEIPT(seg)))
   })
+  return reads || (copied && pastes(command))
 }
 
 /** `s` split at each match of the sticky `sep` outside quotes (`'…'`, `"…"`, `$'…'`), backslash escapes and `#` comments;
@@ -349,10 +365,28 @@ export function registerEditGuard(on: On): void {
   on('tool.call', { tool: 'Bash', command: DRAFT_NAME }, async ($, e, next) => {
     if (e.agentId !== undefined || e.tool !== 'Bash') return next(e)
     try {
-      if (!shellReadsDraft(e.command)) return next(e)
+      if (!shellReadsDraft(e.command)) {
+        if (COPIES.test(e.command)) {
+          const sid = String(await $.session.id())
+          await update($, mainEdits, v => ({ ...mine(v, sid), copied: true }))
+        }
+        return next(e)
+      }
       const m = DRAFT_ARG.exec(e.command)
       const root = await $.session.root()
       return (await draftDeny($, 'Bash', m ? rel(m[0], root) : 'a draft')) ?? next(e)
+    } catch {
+      return next(e)
+    }
+  })
+
+  // A paste in a later command than the copy: refused for the rest of the session id unless it only counts.
+  on('tool.call', { tool: 'Bash', command: PASTE }, async ($, e, next) => {
+    if (e.agentId !== undefined || e.tool !== 'Bash') return next(e)
+    try {
+      const sid = String(await $.session.id())
+      if (!mine(await read($, mainEdits), sid).copied || !pastes(e.command)) return next(e)
+      return (await draftDeny($, 'Bash', 'the clipboard (a draft was copied to it)')) ?? next(e)
     } catch {
       return next(e)
     }

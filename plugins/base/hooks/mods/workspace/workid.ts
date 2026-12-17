@@ -23,21 +23,22 @@ export function slugFromBranch(branch: string | null | undefined): string | null
 }
 
 /**
- * The tickets a prompt names, the most recent first. A key counts when a Jira `/browse/<KEY>` URL or a
+ * The distinct tickets one prompt names, the one it is about first: most mentions first (a `.claude/tasks/<KEY>/`
+ * path is a mention), ties in order of first mention. A key counts when a Jira `/browse/<KEY>` URL or a
  * project this checkout has worked (`known` = the projects of its `.claude/tasks/<KEY>` dirs) corroborates
  * it: key shape alone is not evidence, as UTF-8, SHA-256 and ISO-8601 match it.
  */
 export function ticketKeys(text: string | null | undefined, known: ReadonlySet<string>): string[] {
   const s = text ?? ''
-  const out: string[] = []
+  const n = new Map<string, number>()
   const re = new RegExp(KEY.source, 'g')
   let m: RegExpExecArray | null
   while ((m = re.exec(s)) !== null) {
     const key = m[0]
     const browse = /browse\/$/i.test(s.slice(Math.max(0, m.index - 7), m.index))
-    if (browse || known.has(key.slice(0, key.indexOf('-')))) out.push(key)
+    if (browse || known.has(key.slice(0, key.indexOf('-')))) n.set(key, (n.get(key) ?? 0) + 1)
   }
-  return out.reverse()
+  return [...n.keys()].sort((a, b) => (n.get(b) ?? 0) - (n.get(a) ?? 0))
 }
 
 const KEY_WHOLE = new RegExp(`^${KEY.source.replace(/\\b/g, '')}$`)

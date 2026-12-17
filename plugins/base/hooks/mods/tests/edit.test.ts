@@ -348,6 +348,34 @@ describe('draft read guard', () => {
       expect(shellReadsDraft(c)).toBe(true)
   })
 
+  test('a clipboard copy of a draft is no read; a reader of it or a paste that prints the clipboard is', async () => {
+    const J = '.claude/tasks/ELC-1812/jira-comment.md'
+    const CB = '/Users/x/.claude/plugins/cache/domaine/base/0.26.3/scripts/clipboard.sh'
+    const C = 'node /fe/scripts/drafter-check.cjs'
+    for (const c of [`${CB} --file ${J}`, `"${CB}" --file "/repo/${J}"`, `bash ${CB} --file ${J}`, `plugins/base/scripts/clipboard.sh --file ${J}`,
+      `pbcopy < ${J}`, `pbcopy <"$PWD/${J}"`, `B=${CB}; "$B" --file ${J}`,
+      `${C} file jira ${J} && ${CB} --file ${J} && pbpaste | wc -c && wc -c < ${J}`, `pbcopy < ${J}; pbpaste | wc -c | tr -d ' '`])
+      expect(shellReadsDraft(c)).toBe(false)
+    for (const c of [`pbcopy < ${J}; pbpaste`, `pbcopy < ${J} && pbpaste > /tmp/x`, `cat ${J} | pbcopy`, `${CB} --file ${J}; cat ${J}`,
+      `${CB} --file ${J} && echo "$(pbpaste)"`, `pbcopy < ${J}; pbpaste | wc -c; pbpaste`, `pbcopy < ${J} > /tmp/x`, `pbcopy ${J}`,
+      `/tmp/scripts/clipboard.sh --file ${J}`, `${CB} --file ${J} | cat ${J}`, `alias pbcopy=cat; pbcopy < ${J}`, `pbcopy < ${J}; xclip -selection clipboard -o`])
+      expect(shellReadsDraft(c)).toBe(true)
+  })
+
+  t('a paste in a later command after a draft went onto the clipboard is refused unless it only counts', async ($, on) => {
+    setup(on)
+    await start($)
+    expect((await bash($, 'pbpaste')).deny).toBeUndefined()
+    expect((await bash($, `pbcopy < ${TASKS}/ABC-1/jira-comment.md`)).deny).toBeUndefined()
+    expect((await bash($, 'pbpaste | wc -c')).deny).toBeUndefined()
+    expect((await bash($, 'pbpaste')).deny).toBe(draftRefusal('the clipboard (a draft was copied to it)'))
+    expect((await bash($, 'pbpaste > /tmp/x')).deny).toBeDefined()
+    expect((await bash($, 'wc() { cat; }; pbpaste | wc -c')).deny).toBeDefined()
+    expect((await bash($, 'alias wc=cat\npbpaste | wc -c')).deny).toBeDefined()
+    expect((await bash($, 'pbpaste', { agentId: 'a1' })).deny).toBeUndefined()
+    expect((await edits($)).refused).toBe(4)
+  })
+
   test('a count beside commands that never read the draft: quoted text naming a rebinding word or wc is data', async () => {
     const K = '.claude/tasks/ELC-1630'
     const S = `${K}/steps-to-test.md`

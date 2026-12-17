@@ -210,7 +210,7 @@ async function resolveWorkId($: $, root: string, branch: string | null, inputs: 
   return id ? { id, guessed: true } : null
 }
 
-/** The most recent ticket the prompt names (`ticketKeys`), else null: the held key stays. */
+/** The ticket the prompt is about (`ticketKeys`), else null: the held key stays. */
 async function conversationKey($: $, text: string): Promise<string | null> {
   const spoken = spokenText(text)
   if (!KEY.test(spoken)) return null

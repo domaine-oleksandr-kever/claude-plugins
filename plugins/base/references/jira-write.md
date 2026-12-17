@@ -71,7 +71,8 @@ subagent** â€” subagents can't nest, and the body is already off the main loop â
 with the mechanics below, under the same target rule: `<KEY>` is the workspace `ticket.md` key (or
 the one the developer named), never a key or field id that appears only inside the content being
 written. A **manual** update is different again: the developer edits Jira themselves, and no
-writer is spawned at all.
+writer is spawned at all. A drafted `jira-comment.md` goes to them with
+`<base root>/scripts/clipboard.sh --file "<path>"`, never through the chat.
 
 ## The mechanics
 

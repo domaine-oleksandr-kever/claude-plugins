@@ -3,7 +3,7 @@
  * title.cjs — the session title `<KEY> — <summary>` as Claude Code command hooks (hooks/hooks.json), on every
  * login. Modes (argv):
  *   start   SessionStart: a ticket key in the branch that the checkout's .claude/tasks dirs corroborate
- *   prompt  UserPromptSubmit: the most recent corroborated ticket a person's prompt names
+ *   prompt  UserPromptSubmit: the corroborated ticket a person's prompt names most often (first named on a tie)
  * One shot per session: <log dir>/<session>/title.json {sid, by, title?, ts} (log dir, else spare dir) ends it,
  * `by: 'user'` when the person had set a title. base's mod adopts it into base.events and base.jsonl.
  * Off by default: BASE_SESSION_TITLE=1 turns it on. Always exits 0; an internal error prints nothing.
@@ -42,18 +42,21 @@ function projectsOf(dirs) {
   return out;
 }
 
-/** The tickets a text names, the most recent first: a Jira `/browse/<KEY>` URL or a `known` project corroborates a key. */
+/**
+ * The distinct tickets one text names, most mentions first, ties in order of first mention: a Jira `/browse/<KEY>`
+ * URL or a `known` project corroborates a key.
+ */
 function ticketKeys(text, known) {
   const s = text || '';
-  const out = [];
+  const n = new Map();
   const re = new RegExp(KEY.source, 'g');
   let m;
   while ((m = re.exec(s)) !== null) {
     const key = m[0];
     const browse = /browse\/$/i.test(s.slice(Math.max(0, m.index - 7), m.index));
-    if (browse || known.has(key.slice(0, key.indexOf('-')))) out.push(key);
+    if (browse || known.has(key.slice(0, key.indexOf('-')))) n.set(key, (n.get(key) || 0) + 1);
   }
-  return out.reverse();
+  return [...n.keys()].sort((a, b) => n.get(b) - n.get(a));
 }
 
 /**
