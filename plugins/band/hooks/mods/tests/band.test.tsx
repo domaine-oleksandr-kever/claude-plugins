@@ -1,5 +1,5 @@
 import { describe, expect } from 'claude-code/testing'
-import { CRIT, cells, glyphText } from '../lib'
+import { CRIT, SEP, cells, glyphText } from '../lib'
 import { KEPT, MIN, SNAP, SURFACES, T0, TASK, baseState, logged, mainTurn, measure, peek, peekCache, resumed, sibBase, run, sibSlim, start, teamState, test, world } from './world'
 import type { Surface } from './world'
 
@@ -105,6 +105,28 @@ describe('band', () => {
       expect(await textOf(ui, cacheRe)).toBeUndefined()
       expect(await textOf(ui, ctxRe)).toBe(L('ctx 47%'))
       expect(await textOf(ui, /^5h /)).toBe('5h 100%')
+    })
+
+    test(`${surface}: a narrow desktop panel wraps the figures and the buttons; each group is one unshrinking unit led by its separator`, async ($, on) => {
+      world(on, {}, TASK)
+      await start($, surface)
+      const ui = await mount($, surface)
+      await mainTurn($)
+      await measure($, { window: 200_000, percent: 31 }, [{ kind: 'five_hour', percentUsed: 9 }, { kind: 'seven_day', percentUsed: 27 }])
+      const all = nodes(await ui.drawn())
+      const groups = all.filter(n => n.type === 'Box' && String(n.props.key).startsWith('group-'))
+      if (!isDesktop) {
+        expect(groups).toEqual([])
+        expect(all.filter(n => n.props?.flexWrap !== undefined)).toEqual([])
+        return
+      }
+      const wrapping = all.filter(n => n.type === 'Box' && n.props.flexWrap === 'wrap')
+      expect(wrapping.length).toBe(2)
+      expect(wrapping[0].children.map((c: any) => c.props.key)).toEqual(groups.map(g => g.props.key))
+      expect(groups.length).toBeGreaterThan(3)
+      expect(groups.every(g => g.props.flexShrink === 0)).toBe(true)
+      expect(groups.map(g => strOf(g.children[0]) === SEP)).toEqual(groups.map((_, i) => i > 0))
+      expect(nodes(wrapping[1]).some(n => n.props?.key === 'compact')).toBe(true)
     })
 
     test(`${surface}: a measurement redraws ctx and shows Compact`, async ($, on) => {
@@ -1178,7 +1200,8 @@ describe('band', () => {
     expect(await textOf(desk, /^⏳/)).toBe('⏳ ')
     expect(await textOf(desk, /^🤖 /)).toBe('🤖 fable-5-1')
     const model = nodes(await desk.drawn()).find(n => n.type === 'Box' && n.props?.key === 'seg-model')
-    expect(model?.props).toMatchObject({ flexDirection: 'row', flexShrink: 0 })
+    const modelGroup = nodes(await desk.drawn()).find(n => String(n.props?.key).startsWith('group-') && n.children.some((c: any) => c.props?.key === 'seg-model'))
+    expect(modelGroup?.props).toMatchObject({ flexDirection: 'row', flexShrink: 0 })
     const modelText = nodes(model).find(n => n.type === 'Text')
     expect(strOf(modelText)).toBe('🤖 fable-5-1')
     expect(modelText?.props?.wrap).toBeUndefined()

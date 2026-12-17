@@ -379,8 +379,7 @@ export function registerBand(on: On, options: PluginOptions): void {
     if (segs.model !== null && m !== null) {
       groups.push([
         isDesktop ? (
-          // A bare truncating Text shrinks to nothing on the desktop when the row overflows.
-          <Box key="seg-model" flexDirection="row" flexShrink={0}>
+          <Box key="seg-model" flexDirection="row">
             <Text>{`${GLYPH.model} ${segs.model}`}</Text>
           </Box>
         ) : (
@@ -423,6 +422,27 @@ export function registerBand(on: On, options: PluginOptions): void {
     // their own below, left-aligned. The terminal keeps one row: its height is the scarce side there.
     if (!isDesktop) groups.push(buttons)
 
+    // A dim rule separates the band from the transcript above it; the desktop frames its panel itself.
+    if (isDesktop) {
+      // A narrow panel wraps the row rather than overlapping its shrunk segments: each group is one unshrinking
+      // unit that carries its leading separator, so a wrapped line opens with `│` and none ends on one.
+      const units = groups.map((g, i) => (
+        <Box key={`group-${i}`} flexDirection="row" flexShrink={0}>
+          {i === 0 ? g : [<Text dimColor>{SEP}</Text>, ...g]}
+        </Box>
+      ))
+      // A row of air between the figures and the buttons, and around the whole, so the panel is not one dense block.
+      return (
+        <Box flexDirection="column" gap={1} padding={1}>
+          <Box flexDirection="row" flexWrap="wrap">
+            {units}
+          </Box>
+          <Box flexDirection="row" flexWrap="wrap">
+            {buttons}
+          </Box>
+        </Box>
+      )
+    }
     const row = groups.flatMap((g, i) => (i === 0 ? g : [<Text dimColor>{SEP}</Text>, ...g]))
     // No overflow="hidden" here: it would clip the terminal's cards on the rule row above.
     const rowBox = (
@@ -430,16 +450,6 @@ export function registerBand(on: On, options: PluginOptions): void {
         {row}
       </Box>
     )
-    // A dim rule separates the band from the transcript above it; the desktop frames its panel itself.
-    if (isDesktop) {
-      // A row of air between the figures and the buttons, and around the whole, so the panel is not one dense block.
-      return (
-        <Box flexDirection="column" gap={1} padding={1}>
-          {rowBox}
-          <Box flexDirection="row">{buttons}</Box>
-        </Box>
-      )
-    }
     return (
       <Box flexDirection="column">
         <Text dimColor>{RULE.repeat(ruleCols)}</Text>
