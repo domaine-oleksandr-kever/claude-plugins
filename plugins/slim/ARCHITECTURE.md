@@ -54,7 +54,7 @@ the code on the date at the bottom; the code wins when they drift.
 │  report.cjs      one metadata line per invocation → slim-debug.log; --report         │
 │  media.cjs       runs a media plan: ffprobe + ffmpeg, else sips, else ImageMagick, else the  │
 │                  JS codecs in engines/codec/ (PNG/JPEG images); outputs                      │
-│                  beside the input, only at the path the caller's Write check allowed         │
+│                  beside the input at the allowed path; a denied image copy: spill root       │
 └───────────────────────────────┬──────────────────────────────────────────────────────────────┘
                                 │ compress({ data, hint }, options) / sniff(input)   (plain require)
                                 ▼
@@ -297,7 +297,8 @@ every request.
               │                                                     the core gets the path it opened
               │              image / video name: image → the Read above, video → the Read check only;
               │                $.tool.check('Write', <stem>.1568.jpg | <stem>.frames/001.jpg)
-              │                deny → refused; Write ask → $.tool.call('Write', placeholder) on that path
+              │                deny → image: the core with fallback: true (copy in the spill root, else
+              │                fallback-unwritable), video: refused; Write ask → $.tool.call('Write', placeholder) on that path
               │                (the mode's decider: dialog / classifier / acceptEdits / dontAsk) → allowed_out;
               │                a file already there, unread or changed since its read → the core with
               │                reuse: true (writes nothing; cached or not-reused); not-reused → Read it
@@ -315,7 +316,7 @@ every request.
               ▼
           slim.cjs --view   (delivery/view.cjs)
               allowed_out ─▶ clearPlaceholder()   (removes the module's placeholder before anything else)
-              media bytes ──▶ delivery/media.cjs normalize(path, allowed_out) → outputs beside the input
+              media bytes ──▶ delivery/media.cjs normalize(path, allowed_out) → outputs beside the input (fallback → the spill root)
               (a media request — media / allowed_out — over non-media bytes is refused, never read as text)
               text ─▶ out target (under <root|cwd>/.claude/tasks/<id>/ or /.claude/tmp/, or the spill root) ─▶ cached?
                       (out newer than the input, line 1 = <<slim view k=<hash> engine=<e> v=<version>>>)

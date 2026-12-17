@@ -129,7 +129,9 @@ const isSpillOrHost = (p) => { try { return spill.isSpillOrHostFile(p); } catch 
  * output: an earlier run's fresh one is `cached`, else the refusal `not-reused`; `scratch` = no host Write
  * ruled on `allowed_out`: it must land in inZone(), else the refusal `not-scratch`, nothing written;
  * `drop_stale` removes an image copy at `allowed_out` older than the input, or a video's first frame there in
- * a folder slim marked, answering the refusal `dropped`, else `not-dropped`, nothing removed)
+ * a folder slim marked, answering the refusal `dropped`, else `not-dropped`, nothing removed; `fallback`
+ * = an image's copy goes to the spill root as `slim-media-<path hash>-<stem>.1568.jpg`, with no host
+ * Write ruled on it, an earlier fresh one reused, else the refusal `fallback-unwritable`)
  * reply:   { v:1, decision: 'compressed'|'narrowed'|'passthrough'|'cached'|'refused', reason?, engine,
  *            figure, text, bytesIn, bytesOut, stages, narrowed?, out?, lines?, outFailed?, pointer?,
  *            original?, outputs?, frames? }
@@ -182,7 +184,28 @@ function view(input, opts) {
           ? refuse('dropped', `view: removed the stale ${what} ${input.allowed_out}`, { engine: 'media' })
           : refuse('not-dropped', `view: ${input.allowed_out} is not a ${what} older than its input — kept`, { engine: 'media' });
       }
-      const m = mediaD.normalize(file, { allowedOut, env: process.env, reuse: input.reuse === true });
+      let m;
+      if (input.fallback === true && kind.kind === 'image') {
+        const dir = path.resolve(env.spillRoot());
+        try { fs.mkdirSync(dir, { recursive: true }); fs.accessSync(dir, fs.constants.W_OK); } catch (_) {
+          return refuse('fallback-unwritable', `slim's own folder ${dir} cannot be written either`, { engine: 'media' });
+        }
+        const at = { outDir: dir, outName: `${spill.MEDIA_PREFIX}${crypto.createHash('sha256').update(file).digest('hex').slice(0, 16)}-${path.basename(file, path.extname(file))}`, env: process.env };
+        at.allowedOut = path.join(dir, mediaE.target({ kind: 'image', name: at.outName, ext: path.extname(file).slice(1) }, {}));
+        // The spill root may be a shared temp dir: a copy another user left there is never reused or written through.
+        const st = lstat(at.allowedOut);
+        if (st && !spill.owned(st)) {
+          try { fs.unlinkSync(at.allowedOut); } catch (_) {
+            return refuse('fallback-unwritable', `slim's own copy ${at.allowedOut} belongs to another user`, { engine: 'media' });
+          }
+        }
+        const mask = process.umask(0o077);
+        try {
+          m = mediaD.normalize(file, { ...at, reuse: true });
+          if (m.reason === 'not-reused') m = mediaD.normalize(file, at);
+        } finally { process.umask(mask); }
+        for (const q of m.outputs || []) try { fs.chmodSync(q.path, 0o600); } catch (_) {}
+      } else m = mediaD.normalize(file, { allowedOut, env: process.env, reuse: input.reuse === true });
       // Paths go back under the folder as given (a worktree's linked .claude/tasks), the physical one in a note.
       const given = path.dirname(path.resolve(input.cwd || process.cwd(), input.path));
       const physical = path.dirname(file);

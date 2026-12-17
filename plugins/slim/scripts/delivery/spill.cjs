@@ -14,8 +14,10 @@ const NAMES = { original: 'slim-mcp-', rows: 'slim-crush-', ids: 'slim-jsx-ids-'
 const SPILL_NAME = /^slim-mcp-[0-9a-f]{16}(?:-[0-9a-f]{8})?\.(?:json|txt)$/;
 const HOST_NAME = /^[\w.-]+\.(?:txt|json)$/;
 const HOST_MAX = 33554432;
+// view's image copy of an input whose own folder it may not write to.
+const MEDIA_PREFIX = 'slim-media-';
 // Only the names slim writes; any other file in the spill root is left alone.
-const SWEEP_PREFIXES = Object.values(NAMES);
+const SWEEP_PREFIXES = [...Object.values(NAMES), MEDIA_PREFIX];
 const SWEEP_MARKER = '.slim-sweep';
 const SWEEP_KEEP = new Set(['slim-debug.log', 'slim-debug.log.1']);
 const SWEEP_THROTTLE_MS = 10 * 60 * 1000;
@@ -205,4 +207,4 @@ function trustedHandle(file, sessionId) {
 
 const unlinkAll = (paths) => { for (const p of paths) { try { fs.unlinkSync(p); } catch (_) {} } };
 
-module.exports = { NAMES, PROMPT_DIR_TAIL, writeAtomic, writePart, writeOriginal, sweep, hostFile, readHost, readLocal, isSpillOrHostFile, trustedHandle, unlinkAll, SWEEP_MARKER };
+module.exports = { NAMES, MEDIA_PREFIX, PROMPT_DIR_TAIL, owned, writeAtomic, writePart, writeOriginal, sweep, hostFile, readHost, readLocal, isSpillOrHostFile, trustedHandle, unlinkAll, SWEEP_MARKER };

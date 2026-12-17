@@ -2,7 +2,8 @@
 // channels use, without the whole source entering the context. A path is ruled on by a one-line Read
 // through the host and a command runs through Bash, so permission rules and every guard decide on each;
 // `out` is ruled on by a Write check and written by the core. An image or a video is resized by the core's
-// media backend beside the input, once the host's Read and Write rules, or the mode's decider, allow it.
+// media backend beside the input, once the host's Read and Write rules, or the mode's decider, allow it;
+// an image whose copy they deny there gets it in slim's spill root.
 import { atom, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { SlimEvent } from '../../types'
@@ -23,7 +24,8 @@ export const VIEW_DESC =
   "(dot paths .a.b, .a[0], '[]' iteration, ',' multi-select, '| keys' / '| length'). out writes the compact text to a " +
   'file under .claude/tasks/<id>/ or .claude/tmp/ of the session root or the working directory (or slim\'s spill root), reused while ' +
   'it is newer than the input. An image becomes a JPEG copy at most 1568 px on its long edge and about 150 KB (one ' +
-  'already within both stays as it is) and a video a folder of frames, beside the input; the reply\'s last line names the one image to Read. ' +
+  'already within both stays as it is) and a video a folder of frames, beside the input (an image copy in slim\'s spill root when ' +
+  'writing beside it is denied); the reply\'s last line names the one image to Read. ' +
   'Give exactly one of path or command; for a URL use WebFetch, or WebSearch in a session without WebFetch.'
 export const VIEW_SCHEMA = {
   type: 'object',
@@ -96,14 +98,6 @@ export function scratchProbe(probe: string): boolean {
   }
   return false
 }
-
-/** Added to a refusal whose reason is the host's auto-mode classifier giving the media Write no verdict. */
-export const NO_VERDICT_WRITE = "view: the host's retry advice does not apply to view — this mode gives the media copy's Write no verdict; do not retry view on this file"
-/**
- * Added to a refusal whose reason is the host's denial of the media Write where nobody may be asked (dontAsk mode,
- * a background subagent), which invites other tools.
- */
-export const DENIED_WRITE = "view: the host's advice to try other tools does not apply to view — the media copy's Write is denied here; do not retry view on this file or write the copy another way"
 
 /** At most `maxLines` lines and `maxBytes` bytes from the top of `text`; a longer line is cut. */
 export function headOf(text: string, maxLines: number, maxBytes: number): string {
@@ -287,11 +281,15 @@ async function mediaRun($: $, path: string, a: Record<string, string>): Promise<
     askRead = r.decision === 'ask'
   }
   const probe = mediaProbe(abs)
+  const denied = (why: string, o: Outcome) => (IMAGE_EXT.has(ext) ? fallback($, path, a, why) : o)
   let askWrite = false
   // A copy is its own probe: the backend writes nothing, so there is no Write to rule on.
   if (probe !== abs) {
     const w = await check($, 'Write', probe)
-    if (w.decision === 'deny') return refused('path', 'write-denied', `view: writing ${probe} is denied${w.reason ? ` (${w.reason})` : ''}`)
+    if (w.decision === 'deny') {
+      const why = `view: writing ${probe} is denied${w.reason ? ` (${w.reason})` : ''}`
+      return denied(why, refused('path', 'write-denied', why))
+    }
     askWrite = w.decision === 'ask'
   }
   if (askRead) {
@@ -316,7 +314,7 @@ async function mediaRun($: $, path: string, a: Record<string, string>): Promise<
       }
       if (no === 'unread') return refused('path', 'write-failed', `view: the Write tool still refuses ${probe} after reading it`)
     }
-    if (no) return no
+    if (no) return no.reason === 'write-denied' ? denied(`view: writing ${probe} is denied`, no) : no
     const o = await core($, 'path', { path, ...a, media: true, allowed_out: probe })
     if (o.decision === 'compressed') await placed($, probe, true)
     return o
@@ -335,16 +333,30 @@ async function placed($: $, probe: string, mark: boolean): Promise<boolean> {
   }
 }
 
-// refusals that are no failed resize: a denied Read, or a call the model can fix (jq/out on an image, a copy's name, not media)
-const NOT_RESIZE = new Set(['read-denied', 'media-args', 'copy-unfit', 'not-media'])
+/**
+ * An image whose copy may not be written beside it (`why`): the core writes the copy into slim's spill
+ * root instead, with no host Write. When that folder cannot be written either, the refusal names what
+ * the developer can do and never the Read of the input.
+ */
+async function fallback($: $, path: string, a: Record<string, string>, why: string): Promise<Outcome> {
+  const o = await core($, 'path', { path, ...a, media: true, fallback: true })
+  if (o.reason !== 'fallback-unwritable') return o
+  return refused('path', 'fallback-unwritable', [
+    `view: ${path} cannot be reduced here — ${why.replace(/^view: /, '')}, and ${o.text}.`,
+    'Do not retry view or Read on this file: ask the developer to allow writes beside it or in that folder, ' +
+    'or to supply the image at most 1568 px on its long edge and 150 KB.',
+  ].join('\n'))
+}
+
+// refusals that are no failed resize: a denied Read, a call the model can fix (jq/out on an image, a copy's name, not media), no folder to write the copy to
+const NOT_RESIZE = new Set(['read-denied', 'media-args', 'copy-unfit', 'not-media', 'fallback-unwritable'])
 
 /** mediaRun(); an image it could not resize (refused for a write, backend or confirm reason) is let through the Read guard and named to Read as is. */
 async function viewMedia($: $, path: string, a: Record<string, string>): Promise<Outcome> {
   const o = await mediaRun($, path, a)
   if (o.decision !== 'refused' || NOT_RESIZE.has(String(o.reason)) || !IMAGE_EXT.has(nameParts(path).ext)) return o
   await passImage($, path)
-  const hint = /no verdict for Write/i.test(o.text) ? [NO_VERDICT_WRITE] : /Permission to use Write has been denied/i.test(o.text) ? [DENIED_WRITE] : []
-  return { ...o, text: [o.text, ...hint, `view could not resize ${path} — Read ${path} to see it as is`].join('\n') }
+  return { ...o, text: [o.text, `view could not resize ${path} — Read ${path} to see it as is`].join('\n') }
 }
 
 /**

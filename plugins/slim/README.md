@@ -38,7 +38,7 @@ slim is a Claude Code hooks module (mods) and nothing else. Other hosts do not r
 runs as a classic hook. The hooks run wherever the plugin loads. The drawing (the ToolResult line,
 the ToolGroup suffix and the toast) shows in the terminal and the desktop app.
 
-Current release: **slim v0.17.9**.
+Current release: **slim v0.17.10**.
 
 ## Install
 
@@ -664,7 +664,11 @@ Images and video reach the model through a resize, unless an image already fits:
   each resized in the same way. A longer clip spreads the 24 frames over its whole length.
 
 A portrait phone clip or a JPEG with an EXIF orientation comes out upright, at its displayed size.
-The outputs land beside the input. After one figure line, an image's reply ends with one line naming
+The outputs land beside the input. When the host denies writing an image's copy there (a rule, the
+mode's decider, or a permission check that did not finish), the copy goes to slim's spill root as
+`slim-media-<hash of the input's path>-<stem>.1568.jpg`, reused while newer than the input and swept
+with the other spills; if that folder cannot be written either, view says the image cannot be reduced
+here and what the developer can do. After one figure line, an image's reply ends with one line naming
 the file to read: `Read <copy> once to see it`, or `Read <input>` when the image is passed as itself.
 Every path names the input's folder as given: when that folder runs through a symlink (a worktree's
 `.claude/tasks`), one line `note=out_symlink out=<given> physical=<resolved>` follows the figure.
@@ -907,6 +911,7 @@ owns. slim writes it 0600, atomically, content-addressed and never through a lin
 | spill root | `slim-mcp-<sha16>[-<8 hex>].json` or `.txt` | the untouched original of a result (`.json` for JSON) |
 | spill root | `slim-crush-<sha16>.json` | the rows the JSON crush or fit dropped |
 | spill root | `slim-jsx-ids-<sha16>.json` | a Figma id map |
+| spill root | `slim-media-<sha16 of the input's path>-<stem>.1568.jpg` | an image's resized copy when view may not write it beside the input; one another user left is never reused |
 | spill root | `slim-debug.log` | the report log |
 | prompt dir | `slim-prompt-<sha16>[-<8 hex>].json` or `.txt`, `slim-prompt-rows-*`, `slim-prompt-ids-*` | a pasted span and its parts |
 

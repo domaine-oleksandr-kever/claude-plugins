@@ -1898,6 +1898,40 @@ printf 'MAGICKIMG' > "$o$r"
   age('again.1568.jpg', -60);
   const d2 = viewMedia({ path: again, allowed_out: at('again.1568.jpg'), drop_stale: true }, ruBin);
   eq('Cv17-drop-stale-removed', [d2.decision, d2.reason, existsSync(at('again.1568.jpg'))], ['refused', 'dropped', false]);
+
+  // fallback: an image copy in the spill root, named by the input's path, written once and then reused; the sweep takes it.
+  const spillAt = path.join(T, 'spill');
+  const fbA = input('fb.png', PNG);
+  mkdirSync(at('other'));
+  const fbB = path.join(ph, 'other', 'fb.png');
+  writeFileSync(fbB, PNG);
+  for (const f of [fbA, fbB]) { const t = statSync(f).mtimeMs / 1000 - 60; utimesSync(f, t, t); }
+  const f1 = viewMedia({ path: fbA, media: true, fallback: true }, ruBin);
+  const copyA = (f1.outputs || []).map((o) => o.path)[0] || '';
+  const imgA = existsSync(copyA) && readFileSync(copyA, 'utf8');
+  if (imgA) writeFileSync(copyA, COPY);
+  const f2 = viewMedia({ path: fbA, media: true, fallback: true }, ruBin);
+  const f3 = viewMedia({ path: fbB, media: true, fallback: true }, ruBin);
+  const copyB = (f3.outputs || []).map((o) => o.path)[0] || '';
+  eq('Cv18-fallback-copy', [f1.decision, path.dirname(copyA), /^slim-media-[0-9a-f]{16}-fb\.1568\.jpg$/.test(path.basename(copyA)), imgA, f1.text.split('\n').pop(), existsSync(at('fb.1568.jpg'))],
+    ['compressed', spillAt, true, 'IMG', `Read ${copyA} once to see it`, false]);
+  eq('Cv18-fallback-reused', [f2.decision, (f2.outputs || []).map((o) => o.path)], ['cached', [copyA]]);
+  eq('Cv18-fallback-same-name-other-dir', [f3.decision, path.dirname(copyB), copyB !== copyA], ['compressed', spillAt, true]);
+  const modeOf = (p) => existsSync(p) && (statSync(p).mode & 0o777).toString(8);
+  eq('Cv18-fallback-owner-only', [modeOf(copyA), modeOf(copyB)], ['600', '600']);
+  // A copy someone else left in a shared temp root: never reused, written afresh as this user's.
+  const asOther = path.join(T, 'as-other.cjs');
+  writeFileSync(asOther, 'const u = process.getuid(); process.getuid = () => u + 1;\n');
+  const f5 = JSON.parse(spawnSync(process.execPath, [SLIM, '--view'], { cwd: T, env: envFor(T, { PATH: ruBin, NODE_OPTIONS: `--require ${asOther}` }), input: JSON.stringify({ v: 1, root: proj, cwd: T, session_id: 's1', path: fbA, media: true, fallback: true }), encoding: 'utf8' }).stdout);
+  eq('Cv18-fallback-foreign-not-reused', [f5.decision, readFileSync(copyA, 'utf8')], ['compressed', 'IMG']);
+  const blocked = path.join(T, 'blocked');
+  writeFileSync(blocked, '');
+  const f4 = JSON.parse(spawnSync(process.execPath, [SLIM, '--view'], { cwd: T, env: envFor(T, { PATH: ruBin, SLIM_DIR: path.join(blocked, 'spill') }), input: JSON.stringify({ v: 1, root: proj, cwd: T, session_id: 's1', path: fbA, media: true, fallback: true }), encoding: 'utf8' }).stdout);
+  eq('Cv18-fallback-unwritable', [f4.decision, f4.reason, f4.text], ['refused', 'fallback-unwritable', `slim's own folder ${path.join(blocked, 'spill')} cannot be written either`]);
+  old(copyA);
+  rmSync(path.join(spillAt, '.slim-sweep'), { force: true });
+  viewMedia({ path: viaLink, jq: '.a' }, fake);
+  eq('Cv18-fallback-swept', [existsSync(copyA), existsSync(copyB)], [false, true]);
   const d3 = viewMedia({ path: again, allowed_out: at('again.1568.jpg'), drop_stale: true }, ruBin);
   eq('Cv17-drop-absent', [d3.reason], ['not-dropped']);
   writeFileSync(at('other.jpg'), COPY);

@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { BAD_ARGS, DENIED_WRITE, INLINE, NO_VERDICT_WRITE, PLACEHOLDER, VIEW_DESC, noUrlText, headOf, mediaName, mediaProbe, replyText, scratchProbe } from '../view'
+import { BAD_ARGS, INLINE, PLACEHOLDER, VIEW_DESC, noUrlText, headOf, mediaName, mediaProbe, replyText, scratchProbe } from '../view'
 import { viewText } from '../events'
 import { textKey } from '../node-hook'
 
@@ -29,12 +29,26 @@ const PEEK_IMAGE = {
   },
 }
 const NO_RESIZE = 'view could not resize /repo/shot.png — Read /repo/shot.png to see it as is'
+/** Whether the Read guard lets the model's next Read of `path` in session S pass. */
+const imagePassed = async ($: any, path: string) => (await $.command.run({ command: 'peek-image', args: textKey(`S\n${path}`) })).text === 'true'
 const events = async ($: any): Promise<any[]> => JSON.parse((await $.command.run({ command: 'peek-slim', args: '' })).text)
 
 const REPLY = {
   v: 1, decision: 'compressed', engine: 'json', figure: 'slim: compressed 118,000 B → 29,000 B (−75.4%)', text: '{"issues":[{"key":"ELC-1"}]}',
   bytesIn: 118_000, bytesOut: 29_000, stages: ['crush'],
 }
+/** The core's copy in slim's spill root for an image whose copy may not be written beside it. */
+const FB_COPY = '/tmp/slim-media-0123456789abcdef-shot.1568.jpg'
+const FALLBACK = {
+  v: 1, decision: 'compressed', engine: 'media', figure: 'view shot.png: 700 KB → 140 KB (-80%) · 1568 px · jpeg · sips',
+  text: `image jpeg 4000×3000 → 1568×1176 jpeg q60, metadata kept (sips cannot strip it) (sips)\nRead ${FB_COPY} once to see it`,
+  bytesIn: 716_800, bytesOut: 143_360, stages: [], frames: 1,
+}
+const FB_TEXT = `${FALLBACK.figure}\n${FALLBACK.text}`
+const UNWRITABLE = { v: 1, decision: 'refused', reason: 'fallback-unwritable', engine: 'media', figure: "slim's own folder /tmp cannot be written either", text: "slim's own folder /tmp cannot be written either", bytesIn: 0, bytesOut: 0, stages: [] }
+/** The core's reply: `fb` for a fallback request, REPLY for any other. */
+const onFallback = (fb: Record<string, unknown>) => (stdin: any) => (stdin.fallback === true ? fb : REPLY)
+const FB_STDIN = { v: 1, path: '/repo/shot.png', media: true, fallback: true, root: '/repo', cwd: '/repo', session_id: 'S' }
 
 type Check = 'allow' | 'ask' | 'deny'
 /** The mode's decider on an ask (the dialog, the classifier): allow, deny with this text, or (alone) null for nobody to ask. */
@@ -425,33 +439,33 @@ describe('V5 media', () => {
     expect(w.views[0].stdin).toMatchObject({ path: '/repo/shot.png', media: true, allowed_out: '/repo/shot.1568.jpg' })
   })
 
-  test('the mode\'s decider denies the placeholder Write: its reason, no spawn', async ($, on) => {
-    const w = world(on, { write: 'ask', decider: { deny: 'Permission to write /repo/shot.1568.jpg was denied' } })
-    expect(await view($, { path: '/repo/shot.png' })).toBe(`Permission to write /repo/shot.1568.jpg was denied\n${NO_RESIZE}`)
+  test('the mode\'s decider denies the placeholder Write: the copy goes to slim\'s spill root, the reply names it', async ($, on) => {
+    const w = world(on, { write: 'ask', decider: { deny: 'Permission to write /repo/shot.1568.jpg was denied' }, reply: onFallback(FALLBACK) })
+    expect(await view($, { path: '/repo/shot.png' })).toBe(FB_TEXT)
     expect(w.decided).toEqual([['Write', '/repo/shot.1568.jpg', PLACEHOLDER]])
     expect(trail(w)).toEqual([['Read', '/repo/shot.png', 1]])
     expect(w.asked).toEqual([])
-    expect(w.views).toEqual([])
-    expect(w.records[0]).toMatchObject({ decision: 'refused', reason: 'write-denied' })
+    expect(w.views.map(v => v.stdin)).toEqual([FB_STDIN])
+    expect(w.records[0]).toMatchObject({ decision: 'compressed', engine: 'media', reason: null })
   })
 
-  test('nobody can be asked about the placeholder Write: the host\'s denial, the do-not-retry line, the Read line last', async ($, on) => {
-    const w = world(on, { write: 'ask', decider: null })
-    const lines = (await view($, { path: '/repo/shot.png' })).split('\n')
-    expect(lines[0]).toMatch(/^Permission to use Write has been denied\. IMPORTANT: You \*may\* attempt to accomplish this action using other tools/)
-    expect(lines.slice(1)).toEqual([DENIED_WRITE, NO_RESIZE])
-    expect(trail(w)).toEqual([['Read', '/repo/shot.png', 1]])
-    expect(w.asked).toEqual([])
-    expect(w.views).toEqual([])
-    expect(w.records[0]).toMatchObject({ decision: 'refused', reason: 'write-denied' })
-  })
+  for (const deny of [null, 'Permission to use Write has been denied because Claude Code is running in don\'t ask mode. IMPORTANT: You *may* attempt other tools.'] as const)
+    test(`${deny === null ? 'nobody can be asked about' : 'dontAsk denies'} the placeholder Write: the same fallback, no host advice in the reply`, async ($, on) => {
+      const w = world(on, { write: 'ask', decider: deny === null ? null : { deny }, reply: onFallback(FALLBACK) })
+      expect(await view($, { path: '/repo/shot.png' })).toBe(FB_TEXT)
+      expect(w.views.map(v => v.stdin)).toEqual([FB_STDIN])
+    })
 
-  test('the dontAsk wording of that denial takes the same line; another denial does not', async ($, on) => {
-    const dontAsk = 'Permission to use Write has been denied because Claude Code is running in don\'t ask mode. IMPORTANT: You *may* attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. using head instead of cat.'
-    const notGranted = 'Claude requested permissions to write to /repo/shot.1568.jpg, but you haven\'t granted it yet.'
-    world(on, { write: 'ask', decider: [{ deny: dontAsk }, { deny: notGranted }] })
-    expect(await view($, { path: '/repo/shot.png' })).toBe(`${dontAsk}\n${DENIED_WRITE}\n${NO_RESIZE}`)
-    expect(await view($, { path: '/repo/shot.png' })).toBe(`${notGranted}\n${NO_RESIZE}`)
+  test('the placeholder Write denied and slim\'s folder unwritable: says the image cannot be reduced here, no Read pointer, the next Read not passed', { plugins: [PEEK_IMAGE] }, async ($, on) => {
+    const w = world(on, { write: 'ask', decider: { deny: 'Permission to write /repo/shot.1568.jpg was denied' }, reply: onFallback(UNWRITABLE) })
+    const text = await view($, { path: '/repo/shot.png' })
+    expect(text).toBe([
+      "view: /repo/shot.png cannot be reduced here — writing /repo/shot.1568.jpg is denied, and slim's own folder /tmp cannot be written either.",
+      'Do not retry view or Read on this file: ask the developer to allow writes beside it or in that folder, or to supply the image at most 1568 px on its long edge and 150 KB.',
+    ].join('\n'))
+    expect(text).not.toContain('Read /repo/shot.png')
+    expect(await imagePassed($, '/repo/shot.png')).toBe(false)
+    expect(w.records[0]).toMatchObject({ decision: 'refused', reason: 'fallback-unwritable' })
   })
 
   test('the placeholder Write fails: refused write-failed, no spawn', async ($, on) => {
@@ -546,13 +560,13 @@ describe('V5 media', () => {
     expect(trail(w).slice(2)).toEqual(STALE)
   })
 
-  test('the host denies the second Write: refused write-denied, no writing spawn, no question', async ($, on) => {
-    const w = world(on, { write: 'ask', answer: 'Yes', decider: ['allow', { deny: 'Permission to write /repo/shot.1568.jpg was denied' }], below: taken([UNREAD[0]!]), reply: reuseThen(NOT_REUSED) })
-    expect(await view($, { path: '/repo/shot.png' })).toBe(`Permission to write /repo/shot.1568.jpg was denied\n${NO_RESIZE}`)
+  test('the host denies the second Write: the fallback copy, no writing spawn beside the input, no question', async ($, on) => {
+    const w = world(on, { write: 'ask', answer: 'Yes', decider: ['allow', { deny: 'Permission to write /repo/shot.1568.jpg was denied' }], below: taken([UNREAD[0]!]), reply: (s: any) => (s.fallback === true ? FALLBACK : NOT_REUSED) })
+    expect(await view($, { path: '/repo/shot.png' })).toBe(FB_TEXT)
     expect(trail(w)).toEqual(STALE.slice(0, 3))
     expect(w.asked).toEqual([])
-    expect(w.views.map(v => v.stdin.reuse)).toEqual([true])
-    expect(w.records[0]).toMatchObject({ decision: 'refused', reason: 'write-denied' })
+    expect(w.views.map(v => [v.stdin.reuse, v.stdin.allowed_out, v.stdin.fallback])).toEqual([[true, '/repo/shot.1568.jpg', undefined], [undefined, undefined, true]])
+    expect(w.records[0]).toMatchObject({ decision: 'compressed', engine: 'media' })
   })
 
   test('the Read of the copy is denied: refused read-denied, no second Write', async ($, on) => {
@@ -659,10 +673,27 @@ describe('V5 media', () => {
     expect(w.views).toEqual([])
   })
 
-  test('a Write check that denies: its reason, no spawn', async ($, on) => {
-    const w = world(on, { write: 'deny' })
-    expect(await view($, { path: '/repo/shot.png' })).toBe(`view: writing /repo/shot.1568.jpg is denied (Write denied by rule)\n${NO_RESIZE}`)
-    expect(w.views).toEqual([])
+  test('a Write check that denies the copy beside the input: no host Write, the core writes it to slim\'s spill root', { plugins: [PEEK_IMAGE] }, async ($, on) => {
+    const w = world(on, { write: 'deny', reply: onFallback(FALLBACK) })
+    expect(await view($, { path: '/repo/shot.png' })).toBe(FB_TEXT)
+    expect(w.checks).toEqual([{ tool: 'Read', input: { file_path: '/repo/shot.png' } }, { tool: 'Write', input: { file_path: '/repo/shot.1568.jpg' } }])
+    expect(w.calls.map(c => c.tool)).toEqual(['Read'])
+    expect(w.views.map(v => v.stdin)).toEqual([FB_STDIN])
+    expect(await imagePassed($, '/repo/shot.png')).toBe(false)
+  })
+
+  test('that fallback\'s folder cannot be written: the refusal names the check\'s reason and what to do, never the Read of the input', async ($, on) => {
+    const w = world(on, { write: 'deny', reply: onFallback(UNWRITABLE) })
+    const text = await view($, { path: '/repo/shot.png' })
+    expect(text.split('\n')[0]).toBe("view: /repo/shot.png cannot be reduced here — writing /repo/shot.1568.jpg is denied (Write denied by rule), and slim's own folder /tmp cannot be written either.")
+    expect(text).not.toContain('Read /repo/shot.png')
+    expect(w.views).toHaveLength(1)
+  })
+
+  test('a fallback refusal for another reason (no backend) is the existing could-not-resize answer', async ($, on) => {
+    const noBackend = { ...UNWRITABLE, reason: 'no-backend', figure: 'media: no backend', text: 'media: no backend' }
+    world(on, { write: 'deny', reply: onFallback(noBackend) })
+    expect(await view($, { path: '/repo/shot.png' })).toBe(`media: no backend\n${NO_RESIZE}`)
   })
 
   test('a text name is never Write-checked', async ($, on) => {
@@ -754,8 +785,6 @@ describe('V9 a scratch output and a view that could not resize', () => {
   const NOT_SCRATCH = { v: 1, decision: 'refused', reason: 'not-scratch', engine: 'media', figure: 'view: not scratch', text: 'view: not scratch', bytesIn: 0, bytesOut: 0, stages: [] }
   const trail = (w: any) => w.calls.map((c: any) => [c.tool, c.file_path, c.limit ?? c.content])
   const NO_VERDICT = 'The server-side auto mode classifier gave no verdict for Write'
-  /** The guard's state key for the model's next Read of `path` in session S. */
-  const passed = async ($: any, path: string) => (await $.command.run({ command: 'peek-image', args: textKey(`S\n${path}`) })).text === 'true'
 
   test('V-SCR-1 a Write check that asks on a probe under the root\'s tasks: no Write, no question, the core gets scratch', async ($, on) => {
     const w = world(on, { write: 'ask' })
@@ -772,11 +801,10 @@ describe('V9 a scratch output and a view that could not resize', () => {
     expect(w.views.map(v => [v.stdin.allowed_out, v.stdin.scratch])).toEqual([['/repo/sub/.claude/tasks/T2/rec.frames/001.jpg', true]])
   })
 
-  test('V-SCR-3 a Write check that denies a scratch probe: write-denied, no spawn', async ($, on) => {
-    const w = world(on, { write: 'deny' })
-    expect((await view($, { path: SCR })).split('\n')[0]).toBe(`view: writing ${SCR_OUT} is denied (Write denied by rule)`)
-    expect(w.views).toEqual([])
-    expect(w.records[0]).toMatchObject({ decision: 'refused', reason: 'write-denied' })
+  test('V-SCR-3 a Write check that denies a scratch probe: no scratch write, the fallback copy', async ($, on) => {
+    const w = world(on, { write: 'deny', reply: onFallback(FALLBACK) })
+    expect(await view($, { path: SCR })).toBe(FB_TEXT)
+    expect(w.views.map(v => [v.stdin.scratch, v.stdin.allowed_out, v.stdin.fallback])).toEqual([[undefined, undefined, true]])
   })
 
   test('V-SCR-4 the core finds the probe lands outside the zone: the placeholder Write, then the writing core', async ($, on) => {
@@ -832,26 +860,25 @@ describe('V9 a scratch output and a view that could not resize', () => {
     expect(w.views.map(v => v.stdin)).toEqual([{ v: 1, path: main, media: true, allowed_out: '/main/.claude/tasks/T1/tmp/attachments/shot.1568.jpg', scratch: true, root: '/wt', cwd: '/wt', session_id: 'S' }])
   })
 
-  test('V-FAIL-1 the classifier gives the placeholder Write no verdict: the hint, the Read line last, the next Read passes', { plugins: [PEEK_IMAGE] }, async ($, on) => {
-    const w = world(on, { write: 'ask', decider: { deny: NO_VERDICT }, below: () => ({ result: { type: 'image' }, text: '' }) })
-    const text = await view($, { path: 'a/shot.png' })
-    expect(text.split('\n')).toEqual([NO_VERDICT, NO_VERDICT_WRITE, 'view could not resize a/shot.png — Read a/shot.png to see it as is'])
+  test('V-FAIL-1 the classifier gives the placeholder Write no verdict: the fallback copy, the next Read not passed', { plugins: [PEEK_IMAGE] }, async ($, on) => {
+    const w = world(on, { write: 'ask', decider: { deny: NO_VERDICT }, below: () => ({ result: { type: 'image' }, text: '' }), reply: onFallback(FALLBACK) })
+    expect(await view($, { path: 'a/shot.png' })).toBe(FB_TEXT)
     expect(w.decided).toEqual([['Write', '/repo/a/shot.1568.jpg', PLACEHOLDER]])
-    expect(w.views).toEqual([])
-    expect([await passed($, 'a/shot.png'), await passed($, '/repo/a/shot.png')]).toEqual([true, true])
+    expect(w.views.map(v => v.stdin)).toEqual([{ ...FB_STDIN, path: 'a/shot.png' }])
+    expect([await imagePassed($, 'a/shot.png'), await imagePassed($, '/repo/a/shot.png')]).toEqual([false, false])
   })
 
   test('V-FAIL-1b a core refusal (no backend): the Read line, no hint', { plugins: [PEEK_IMAGE] }, async ($, on) => {
     const noBackend = { v: 1, decision: 'refused', reason: 'no-backend', engine: 'media', figure: 'media: no backend', text: 'media: no backend', bytesIn: 0, bytesOut: 0, stages: [] }
     world(on, { reply: noBackend })
     expect(await view($, { path: '/repo/shot.png' })).toBe('media: no backend\nview could not resize /repo/shot.png — Read /repo/shot.png to see it as is')
-    expect(await passed($, '/repo/shot.png')).toBe(true)
+    expect(await imagePassed($, '/repo/shot.png')).toBe(true)
   })
 
   test('V-FAIL-2 a denied Read of the image: no Read line, no key set', { plugins: [PEEK_IMAGE] }, async ($, on) => {
     world(on, { below: (e: any) => (e.tool === 'Read' ? { deny: 'guard: not that image' } : { result: {} }) })
     expect(await view($, { path: '/repo/shot.png' })).toBe('guard: not that image')
-    expect(await passed($, '/repo/shot.png')).toBe(false)
+    expect(await imagePassed($, '/repo/shot.png')).toBe(false)
   })
 
   for (const reason of ['media-args', 'copy-unfit', 'not-media'])
@@ -859,7 +886,7 @@ describe('V9 a scratch output and a view that could not resize', () => {
       const usage = { v: 1, decision: 'refused', reason, engine: null, figure: `view: ${reason}`, text: `view: ${reason}`, bytesIn: 0, bytesOut: 0, stages: [] }
       world(on, { reply: usage })
       expect(await view($, { path: '/repo/shot.png', jq: '.a' })).toBe(`view: ${reason}`)
-      expect(await passed($, '/repo/shot.png')).toBe(false)
+      expect(await imagePassed($, '/repo/shot.png')).toBe(false)
     })
 
   test('V-FAIL-3 a video refusal: no Read line (the Read tool cannot open one)', async ($, on) => {

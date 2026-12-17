@@ -271,13 +271,14 @@ function describe(kind, facts, p, be, reused, step) {
 }
 
 /**
- * normalize(file, { allowedOut, env, longEdge, everyS, maxFrames, scene, timeoutMs, reuse, maxBytes }) →
+ * normalize(file, { allowedOut, env, longEdge, everyS, maxFrames, scene, timeoutMs, reuse, maxBytes, outDir, outName }) →
  *   { decision: 'compressed'|'passthrough'|'cached'|'refused', reason?, figure, text, kind?, format?, backend?, bytesIn,
  *     bytesOut, frames, outputs: [{ path, bytes, t? }], source?, scale? }
  * An image written or passed as itself also answers `source` (the displayed size) and `scale` (the output's), { w, h }.
  * `allowedOut` is the path the caller's Write check allowed; it must equal the first output
  * (engines/media.cjs target(): `<dir>/<name>.<longEdge>.jpg` or `<dir>/<name>.frames/001.jpg`),
- * else nothing is spawned or written. An image the plan passes as itself (`same`) is its own output,
+ * else nothing is spawned or written; `outDir` and `outName` put the outputs in that folder under that
+ * stem instead of the input's (default: the input's folder and stem). An image the plan passes as itself (`same`) is its own output,
  * nothing written; an image copy is encoded at each of the plan's steps until one fits its maxBytes.
  * `reuse` writes nothing: the outputs an earlier run left (reusable()) come back as `cached`, else the refusal `not-reused`; an image that is its own output is still `passthrough`.
  * `timeoutMs` bounds probe and run together (default 30 s for an image, 100 s for a video). `figure`
@@ -297,9 +298,9 @@ function normalize(file, opts) {
     const known = { kind: k.kind, format: k.format, bytesIn };
     const be = backend(env);
     if (!be || (k.kind === 'video' && be.name !== 'ffmpeg') || (be.name === 'js' && !JS_FORMATS.has(k.format))) return refuse('no-backend', NO_BACKEND, known);
-    const base = path.dirname(file);
+    const base = o.outDir || path.dirname(file);
     const ext = path.extname(file).slice(1);
-    const name = path.basename(file, path.extname(file));
+    const name = o.outName || path.basename(file, path.extname(file));
     const first = path.join(base, media.target({ kind: k.kind, name, ext }, { longEdge: o.longEdge }));
     if (typeof o.allowedOut !== 'string' || path.resolve(o.allowedOut) !== path.resolve(first)) {
       return refuse('write-denied', `media: writing ${first} is not permitted`, known);
