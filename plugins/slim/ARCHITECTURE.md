@@ -109,7 +109,7 @@ flowchart TD
   G -- no --> I
   H -- refused --> Z2[passthrough expand-refused]
   H -- ok --> I[engines.sniff<br/>content, never the tool name<br/>every channel, MCP per text block]
-  I --> J{channels.cjs admit<br/>html only after a fetch cmd,<br/>log only for log-looking cmd/file,<br/>lint for a linter cmd or a Read .log,<br/>listing only after a listing cmd on Bash,<br/>MCP: plain, guarded and HTML text not compressed,<br/>a11y snapshots MCP only,<br/>csv on Bash · Read .csv/.tsv · WebFetch · @-file · MCP,<br/>xml after a fetch cmd · Read .xml · WebFetch · MCP}
+  I --> J{channels.cjs admit<br/>html only after a fetch cmd,<br/>log only for log-looking cmd/file,<br/>lint for a linter cmd or a Read .log,<br/>listing only after a listing cmd on Bash,<br/>MCP: plain, guarded and HTML text not compressed,<br/>a11y snapshots MCP only,<br/>csv on Bash unless a source file read · Read .csv/.tsv · WebFetch · @-file · MCP,<br/>xml after a fetch cmd · Read .xml · WebFetch · MCP}
   J --> K[engines.compress<br/>maxMs 5000 · targetBytes for engines flagged fit]
   K -- passthrough · refused --> L{stubbable?<br/>MCP over 32 KB}
   L -- yes --> M[emit stub + spill original]
@@ -138,7 +138,7 @@ non-zero exit, bad JSON) leaves the original result untouched and writes an erro
 | channel | gate | window if plain text | egress cap (output still over it → stub) |
 |---|---|---|---|
 | mcp | 4,096 | — | stub threshold 32,768 |
-| bash | 4,096; 8,192 linter output from a linter command, a listing from a listing command; 16,384 a log from a log command | a host-persisted output always (4,096 budget; a diff: host inline limit − 2,048 − stderr), else over SLIM_PLAIN_BYTES | host inline limit − 2,048, at most 32,768; an answer at or past the host limit (chars, stdout + stderr) → stub, or pass through |
+| bash | 4,096; 8,192 linter output from a linter command, a listing from a listing command; 16,384 a log from a log command | a host-persisted output always (4,096 budget; a diff, or plain text from a command made only of `sed -n` line ranges and `cat`, `head` or `tail` of source files, `RANGE_CMD`: host inline limit − 2,048 − stderr), else over SLIM_PLAIN_BYTES; such a diff or file read the host shows inline: never up to 32,768 B, then over SLIM_PLAIN_BYTES with that same room | host inline limit − 2,048, at most 32,768; an answer at or past the host limit (chars, stdout + stderr) → stub, or pass through |
 | read | 32,768 | — | 65,536 |
 | read / bash / webfetch / mcp, xml engine | as the channel; Bash only after a fetch cmd, Read only `.xml` (never `.svg`) | — | as the channel |
 | webfetch | 16,384 | 12,288 | 32,768 |
@@ -171,7 +171,9 @@ them equal, so the pure pre-decision in the module and the core never disagree.
   after a listing command on Bash** (`find`, `fd`, `ls`, `tree`, `git ls-files`, `rg --files`) that
   writes the output, never on Read or MCP, and not after an earlier command that starts with `echo`,
   `printf`, `cat`, `grep`, `wc`, `head` or `tail` outside a `$(…)` capture: `cat paths.txt`,
-  `ls data && cat data/prices.csv` and `echo x; find .` stay plain text.
+  `ls data && cat data/prices.csv` and `echo x; find .` stay plain text. **csv** runs on Bash for any
+  command but one made only of reads of source files (`SOURCE_CMD`): code rows with the same number of
+  commas look like a table.
 - **MCP text is sniffed too, guards included**: a text block that sniffs as plain text, a diff, test
   output, a template or HTML passes through (stubbed when too large); every other shape goes the json
   route, which unwraps fences, JSONL, block envelopes, Figma JSX and logs. So theme-check output that

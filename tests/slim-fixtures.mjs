@@ -617,8 +617,8 @@ function chEnv(T, channel, tool, toolInput, response, extra = {}) {
   return envelope(T, response, { channel, tool, tool_input: toolInput, ...extra });
 }
 const bodyOf = (s) => String(s).split('\n\nslim: compressed ')[0];
-// The window alone: a diff window's note line ends it too.
-const windowOf = (s) => bodyOf(s).split(/\n\nslim: [\d,]+ of [\d,]+ diff lines hidden/)[0];
+// The window alone: the note line of a diff or a line-range window ends it too.
+const windowOf = (s) => bodyOf(s).split(/\n\nslim: [\d,]+ of [\d,]+ (?:diff )?lines hidden/)[0];
 const ORDERS = (n) => spawnSync('node', [path.join(ROOT, 'plugins/slim/evals/_shared/make-orders.cjs'), String(n)], { encoding: 'utf8' }).stdout;
 const PAGE = readFileSync(path.join(FIX, 'page.html'), 'utf8');
 const APPLOG = readFileSync(path.join(FIX, 'app.log'), 'utf8');
@@ -657,8 +657,8 @@ const BASH = (stdout, extra = {}) => ({ stdout, stderr: '', interrupted: false, 
   const d = call('Cb3', T, chEnv(T, 'bash', 'Bash', { command: 'git diff main' }, BASH(DIFF)));
   eq('Cb3-diff-untouched', [d.decision, d.reason], ['passthrough', 'plain-gate']);
   const d8 = call('Cb3-8k', T, chEnv(T, 'bash', 'Bash', { command: 'git diff main' }, BASH(DIFF)), { SLIM_PLAIN_BYTES: '8192' });
-  const dl = DIFF.split('\n');
-  check('Cb3-8k-window-only', d8.record.engine === 'text' && windowOf(d8.result.stdout).split('\n').filter((l) => !l.startsWith('[slim: ')).every((l) => dl.includes(l)), d8.record.engine);
+  // A diff the host shows inline is read for its hunks: whole, however low SLIM_PLAIN_BYTES is.
+  eq('Cb3-8k-diff-whole', [bytes(DIFF) > 8192, d8.decision, d8.reason], [true, 'passthrough', 'plain-gate']);
 
   const go = hostFile(T, 'b0.txt', GO_TEST);
   const g = call('Cb4', T, chEnv(T, 'bash', 'Bash', { command: 'go test ./...' }, BASH(GO_TEST.slice(0, 2048), { persistedOutputPath: go, persistedOutputSize: bytes(GO_TEST) })));
@@ -690,20 +690,19 @@ const BASH = (stdout, extra = {}) => ({ stdout, stderr: '', interrupted: false, 
   const jest2 = `${TESTOUT}${TESTOUT}`;
   const jp = call('Cb6-jest', T, chEnv(T, 'bash', 'Bash', { command: 'npx jest --ci' }, BASH(jest2.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b3.txt', jest2), persistedOutputSize: bytes(jest2) })));
   check('Cb6-persisted-test-output-windowed', jp.decision === 'compressed' && jp.record.engine === 'text' && bodyOf(jp.result.stdout).includes(TESTOUT.replace(/\n$/, '').split('\n').slice(-3).join('\n')), `${jp.decision} ${jp.reason}`);
-  // A saved 40-file diff at the 4,096 B window: the first files' `diff` lines survive in order, the line count adds up.
+  // A saved 40-file diff at a 4,096 B room: the first files' `diff` lines survive in order, the line count adds up.
   const diff40 = Array.from({ length: 40 }, (_, f) => [`diff --git a/sections/file-${f}.liquid b/sections/file-${f}.liquid`, 'index 1111111..2222222 100644',
     `--- a/sections/file-${f}.liquid`, `+++ b/sections/file-${f}.liquid`, '@@ -1,9 +1,9 @@', ...Array.from({ length: 4 }, (_, i) => ` {%- assign ctx_${i} = settings.block_${i} -%}`),
     `-  {%- render 'card', size: ${f} -%}`, `+  {%- render 'card', size: ${f + 1} -%}`, ...Array.from({ length: 4 }, (_, i) => ` {%- assign end_${i} = settings.block_${i} -%}`)].join('\n')).join('\n');
-  const dp = call('Cb6-diff40', T, chEnv(T, 'bash', 'Bash', { command: 'git diff main' }, BASH(diff40.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b4.txt', diff40), persistedOutputSize: bytes(diff40) })));
+  const dp = call('Cb6-diff40', T, chEnv(T, 'bash', 'Bash', { command: 'git diff main' }, BASH(diff40.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b4.txt', diff40), persistedOutputSize: bytes(diff40) }), { bash_output_max_chars: 6144 }));
   const dpl = windowOf((dp.result || {}).stdout || '').split('\n');
   const dpHidden = dpl.filter((l) => / lines hidden \(/.test(l)).reduce((n, m) => n + Number(m.match(/^\[slim: ([\d,]+) of/)[1].replace(/,/g, '')), 0);
   const dpDiffs = diff40.split('\n').filter((l) => l.startsWith('diff --git ')).filter((l) => dpl.includes(l));
   eq('Cb6-persisted-diff-40-files', [dp.decision, dp.record.engine, dpDiffs.length >= 20 && dpDiffs.every((l, i) => l === `diff --git a/sections/file-${i}.liquid b/sections/file-${i}.liquid`),
     dpHidden + dpl.filter((l) => !l.startsWith('[slim: ')).length, dp.record.window && dp.record.window.lines_hidden === dpHidden], ['compressed', 'text', true, 600, true]);
   // The window names where the hidden hunks are: the host file, at the diff's own line numbers.
-  const dpNote = `\n\nslim: ${dpHidden} of 600 diff lines hidden — the whole diff is ${realpathSync(path.join(HOST(T), 'b4.txt'))}; Read it with offset/limit (line N there is line N of the diff) for the hidden hunks\n\nslim: compressed `;
+  const dpNote = `\n\nslim: ${dpHidden} of 600 diff lines hidden — the whole diff is ${realpathSync(path.join(HOST(T), 'b4.txt'))}; Read it with offset/limit (line N there is line N of the diff) for the hidden hunks: `;
   check('Cb6-persisted-diff-note', ((dp.result || {}).stdout || '').includes(dpNote), ((dp.result || {}).stdout || '').slice(-500));
-  check('Cb3-8k-diff-note', d8.result.stdout.includes(`diff lines hidden — the whole diff is ${handleOf(d8.result.stdout)}; Read it with offset/limit`), d8.result.stdout.slice(-400));
   check('Cb4-no-diff-note', !gs.includes('diff lines hidden'), gs.slice(-300));
   // A saved diff past the host's inline limit (a review's `git diff main`): the window takes the room
   // the host still shows inline, so every changed line arrives and the answer is not saved again.
@@ -721,25 +720,162 @@ const BASH = (stdout, extra = {}) => ({ stdout, stderr: '', interrupted: false, 
   check('Cb6-diff-review-room', review.length > 30000 && bd.decision === 'compressed' && bd.record.engine === 'text' && bytes(bodyOf(bdOut)) > 4096
     && bytes(windowOf(bdOut)) <= 30000 - 2048 && bdOut.length < 30000, `${review.length} ${bd.decision} ${bytes(bodyOf(bdOut))} ${bdOut.length}`);
   check('Cb6-diff-review-hunks', bigChanged.length === 144 && bigChanged.every((l) => bdl.includes(l)), `${bigChanged.filter((l) => bdl.includes(l)).length} of ${bigChanged.length}`);
-  check('Cb6-diff-review-note', bd.record.window.lines_hidden > 0 && bdOut.includes('diff lines hidden — the whole diff is'), JSON.stringify(bd.record.window));
+  check('Cb6-diff-review-note', bd.record.window.lines_hidden > 0 && bdOut.includes('diff lines hidden, no changed line among them — the whole diff is'), JSON.stringify(bd.record.window));
   // stderr shares the host's limit: the window shrinks with it.
   const bdErr = call('Cb6-diff-review-stderr', T, { ...bigEnv, tool_response: { ...bigEnv.tool_response, stderr: 'w'.repeat(6000) } });
   check('Cb6-diff-review-stderr', bdErr.decision === 'compressed' && bytes(windowOf(bdErr.result.stdout)) <= 30000 - 2048 - 6000 && bdErr.result.stdout.length + 6000 < 30000,
     `${bdErr.decision} ${bytes(windowOf((bdErr.result || {}).stdout || ''))}`);
-  // A saved diff just over the room: a window of nearly its own size gains nothing, so the 4,096 B window answers.
+  // A saved diff the host would show inline arrives whole; one character over, the window takes the room.
   const rl = review.split('\n');
-  for (const over of [0, 100, 250]) {
-    let k = 1;
-    while (bytes(rl.slice(0, k).join('\n')) <= 30000 - 2048 + over) k += 1;
-    const edge = rl.slice(0, k).join('\n');
-    const ed = call(`Cb6-diff-edge-${over}`, T, chEnv(T, 'bash', 'Bash', { command: 'git diff main' }, BASH(edge.slice(0, 2048), { persistedOutputPath: hostFile(T, `b7-${over}.txt`, edge), persistedOutputSize: bytes(edge) })));
-    check(`Cb6-diff-edge-${over}`, bytes(edge) > 30000 - 2048 && ed.decision === 'compressed' && ed.reason === 'mod-expand' && bytes(windowOf(ed.result.stdout)) <= 4096,
-      `${bytes(edge)} ${ed.decision} ${ed.reason} ${bytes(windowOf((ed.result || {}).stdout || ''))}`);
+  for (const over of [-2000, -1, 0]) {
+    const edge = rl.join('\n').slice(0, 30000 + over);
+    const ed = call(`Cb6-diff-edge${over}`, T, chEnv(T, 'bash', 'Bash', { command: 'git diff main' }, BASH(edge.slice(0, 2048), { persistedOutputPath: hostFile(T, `b7${over}.txt`, edge), persistedOutputSize: bytes(edge) })));
+    const edOut = (ed.result || {}).stdout || '';
+    check(`Cb6-diff-edge${over}`, ed.decision === 'compressed' && ed.reason === 'mod-expand' && (over < 0 ? edOut === edge && !('persistedOutputPath' in ed.result)
+      : bytes(windowOf(edOut)) > 25000 && edOut.length < 30000 && ed.record.window.lines_hidden > 0), `${edge.length} ${ed.decision} ${ed.reason} ${edOut.length}`);
   }
-  // Any other saved output keeps the 4,096 B window.
+  // One commit of ~680 changed lines over 6 files, from every command that prints it, main loop or
+  // subagent: commit, subject and file headers stay, and the note counts each file's hidden hunks.
+  const commit6 = ['commit 9aaa0490c1d2e3f405162738495a6b7c8d9e0f12', 'Author: Dev <dev@example.com>', 'Date:   Sat Dec 12 16:40:00 2026 +0200', '', '    feat(selection): read web blocks in marker order', '',
+    ...Array.from({ length: 6 }, (_, f) => [`diff --git a/src/part_${f}.rs b/src/part_${f}.rs`, `index 3a4b5c${f}..9f8e7d${f} 100644`, `--- a/src/part_${f}.rs`, `+++ b/src/part_${f}.rs`,
+      ...Array.from({ length: 4 }, (_, h) => [`@@ -${h * 60 + 10},6 +${h * 60 + 10},34 @@ impl Part${f} {`, ...Array.from({ length: 3 }, (_, i) => `     let before_${h}_${i} = self.marker(${i});`),
+        ...Array.from({ length: 28 }, (_, i) => `+        let block_${f}_${h}_${i} = blocks.next().map(|b| b.text(${i}));`),
+        ...Array.from({ length: 3 }, (_, i) => `     let after_${h}_${i} = self.marker(${i});`)]).flat()]).flat()].join('\n');
+  const c6l = commit6.split('\n');
+  const shows = ['git show 9aaa0490', 'git show --stat -p 9aaa0490', 'git log -p -1', 'git show --stat 9aaa0490 && git show 9aaa0490 | head -700'].map((command, k) => call('Cb6-show', T,
+    chEnv(T, 'bash', 'Bash', { command }, BASH(commit6.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b8.txt', commit6), persistedOutputSize: bytes(commit6) }), k % 2 ? { agentId: 'agent-1' } : {})));
+  const sh = (shows[0].result || {}).stdout || '';
+  const shl = windowOf(sh).split('\n');
+  check('Cb6-show-every-command', commit6.length > 40000 && shows.every((x) => x.decision === 'compressed' && x.result.stdout === sh), shows.map((x) => x.decision).join());
+  check('Cb6-show-room', bytes(windowOf(sh)) > 26000 && sh.length < 30000 && c6l.filter((l) => /^(commit |diff |    feat)/.test(l)).every((l) => shl.includes(l)), `${bytes(windowOf(sh))} ${sh.length}`);
+  const named = [...sh.matchAll(/(src\/part_\d\.rs) (\d) \(lines (\d+)–(\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3]), Number(m[4])]);
+  const lost = c6l.map((l, i) => [l, i + 1]).filter(([l]) => /^\+ /.test(l) && !shl.includes(l));
+  check('Cb6-show-note-names-hidden-hunks', lost.length > 0 && named.length > 0 && lost.every(([l, n]) => named.some(([f, , a, b]) => l.includes(`block_${f[9]}_`) && n >= a && n <= b))
+    && named.every(([f, n]) => new Set(lost.map(([l]) => l).filter((l) => l.includes(`block_${f[9]}_`)).map((l) => l.split('_')[2])).size === n), JSON.stringify(named));
+  // A diff of headers only: a renamed or deleted file that went is a loss the note counts and places.
+  const headersOnly = {
+    renames: Array.from({ length: 400 }, (_, f) => [`diff --git a/src/old/component-${f}.tsx b/src/new/component-${f}.tsx`, 'similarity index 100%', `rename from src/old/component-${f}.tsx`, `rename to src/new/component-${f}.tsx`]).flat(),
+    binaries: Array.from({ length: 300 }, (_, f) => [`diff --git a/assets/images/icon-${f}.png b/assets/images/icon-${f}.png`, 'deleted file mode 100644', `index 3a4b5c${f}..0000000`, `Binary files a/assets/images/icon-${f}.png and /dev/null differ`]).flat(),
+  };
+  for (const [name, body] of Object.entries(headersOnly)) {
+    const all = ['commit 9aaa0490c1d2e3f405162738495a6b7c8d9e0f12', 'Author: Dev <dev@example.com>', '', '    chore: move files', '', ...body];
+    const text = all.join('\n');
+    const out = (call('Cb6-headers', T, chEnv(T, 'bash', 'Bash', { command: 'git show 9aaa0490' }, BASH(text.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b10.txt', text), persistedOutputSize: bytes(text) }))).result || {}).stdout || '';
+    const shown = new Set(windowOf(out).split('\n'));
+    const gone = all.map((l, i) => [l, i + 1]).filter(([l]) => l && !l.startsWith('index ') && !shown.has(l));
+    const m = /Read it with offset\/limit \(line N there is line N of the diff\) for the ([\d,]+) hidden file header or commit lines \(lines (\d+)–(\d+)\)/.exec(out) || [];
+    check(`Cb6-headers-only-${name}`, gone.length > 100 && gone.every(([, n]) => n >= m[2] && n <= m[3]) && Number(m[1].replace(',', '')) >= gone.length && !out.includes('no changed line'), `${gone.length} ${m.slice(1)} ${out.slice(-420)}`);
+  }
+  // A word diff and a diff filtered of its @@ lines: a hidden change is never called context or a header.
+  const wordy = Array.from({ length: 4 }, (_, f) => [`diff --git a/src/w${f}.js b/src/w${f}.js`, `index 3a4b5c${f}..9f8e7d${f} 100644`, `--- a/src/w${f}.js`, `+++ b/src/w${f}.js`,
+    ...Array.from({ length: 60 }, (_, h) => [`@@ -${h * 9 + 1},3 +${h * 9 + 1},3 @@`, `    const before_${f}_${h} = compute(oldArg);`, `    const value_${f}_${h} = compute([-oldArg-]{+newArg+}, "${'x'.repeat(60)}");`, `    const after_${f}_${h} = compute(oldArg);`]).flat()].join('\n')).join('\n');
+  const bare = wordy.split('\n').filter((l) => /^(---|\+\+\+) |value_/.test(l)).flatMap((l) => (l[0] === ' ' ? [`-${l.replace(/\{.*\+\}/, '')}`, `+${l.replace(/\[.*-\]/, '')}`] : [l])).join('\n');
+  for (const [name, command, text, counted] of [['word-diff', 'git diff --word-diff main', wordy, true], ['no-hunk-lines', "git diff -U0 main | grep '^[+-]'", bare, false]]) {
+    const out = (call(`Cb6-${name}`, T, chEnv(T, 'bash', 'Bash', { command }, BASH(text.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b11.txt', text), persistedOutputSize: bytes(text) }))).result || {}).stdout || '';
+    const shown = new Set(windowOf(out).split('\n'));
+    const gone = text.split('\n').map((l, i) => [l, i + 1]).filter(([l]) => l.includes('value_') && !shown.has(l));
+    const spans = [...out.matchAll(/src\/w(\d)\.js( \d+)? \(lines (\d+)–(\d+)\)/g)];
+    check(`Cb6-${name}-note`, text.length > 30000 && gone.length > 0 && !/no changed line|hidden file header/.test(out) && spans.every((m) => Boolean(m[2]) === counted)
+      && gone.every(([l, n]) => spans.some((m) => l.includes(`value_${m[1]}_`) && n >= m[3] && n <= m[4])), `${text.length} ${gone.length} ${out.slice(-600)}`);
+  }
+  eq('Cb6-show-inline-whole', (({ decision, reason }) => [decision, reason])(call('Cb6-show-inline', T, chEnv(T, 'bash', 'Bash', { command: 'git show 9aaa0490' }, BASH(commit6.slice(0, 29000))), { SLIM_PLAIN_BYTES: '8192' })), ['passthrough', 'plain-gate']);
+
+  // Any other saved output keeps the 4,096 B window: a .txt file is data, not source.
   const plainBig = review.replace(/^(diff --git |--- a\/|\+\+\+ b\/|@@ )/gm, '# ');
   const pb = call('Cb6-saved-plain', T, chEnv(T, 'bash', 'Bash', { command: 'cat notes.txt' }, BASH(plainBig.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b6.txt', plainBig), persistedOutputSize: bytes(plainBig) })));
   check('Cb6-saved-plain-4096', pb.decision === 'compressed' && bytes(bodyOf(pb.result.stdout)) <= 4096, `${pb.decision} ${bytes(bodyOf((pb.result || {}).stdout || ''))}`);
+  // Files printed to be read (sed -n line ranges; cat, head or tail of source): whole while inline, then a
+  // window of the room that names the missing page.
+  const src = Array.from({ length: 778 }, (_, i) => `    let row_${i} = self.folders.get(${i}).ok_or(Error::Gone)?;${i % 9 ? '' : ' // keep'}`).join('\n');
+  const sedRun = (command, text, env, saved = true) => call('Cb18', T, chEnv(T, 'bash', 'Bash', { command }, saved
+    ? BASH(text.slice(0, 2048), { persistedOutputPath: hostFile(T, 'b9.txt', text), persistedOutputSize: bytes(text) }) : BASH(text)), env);
+  const crate = path.join(T, 'crate');
+  mkdirSync(crate, { recursive: true });
+  for (const [name, text] of [['a.rs', src], ['b.rs', src.replaceAll('row_', 'col_')], ['read me.md', src.replaceAll('row_', 'par_')]]) writeFileSync(path.join(crate, name), `${text}\n`);
+  const printed = (command) => spawnSync('bash', ['-c', command], { cwd: crate, encoding: 'utf8' }).stdout;
+  for (const [command, whole] of [["sed -n '1,380p;425,821p' ui/folders.rs", src], ["cd crates/src; sed -n '330,470p' search.rs; echo =====FILES; sed -n '1,646p' files.rs", src],
+    ...['cat a.rs', 'cat -n a.rs', 'cat a.rs b.rs', 'head -n 700 a.rs', 'tail -n 740 b.rs', "cat 'read me.md'", 'cat a.rs; echo =====B; sed -n 1,400p b.rs'].map((c) => [c, printed(c)])]) {
+    const sd = sedRun(command, whole);
+    const sdOut = (sd.result || {}).stdout || '';
+    const got = bodyOf(sdOut).split(/\n\nslim: [\d,]+ of [\d,]+ lines hidden/)[0].split('\n');
+    const at = got.findIndex((l) => l.startsWith('[slim: '));
+    const page = /lines hidden — Read (\S+) with offset (\d+), limit (\d+) for them, or print shorter ranges with sed -n/.exec(sdOut) || [];
+    const back = [...got.slice(0, at), ...whole.split('\n').slice(page[2] - 1, Number(page[2]) - 1 + Number(page[3])), ...got.slice(at + 1)].join('\n');
+    check(`Cb18-saved-${command}`, whole.length > 30000 && sd.decision === 'compressed' && bytes(got.join('\n')) > 26000 && sdOut.length < 30000
+      && page[1] === handleOf(sdOut) && back === whole, `${whole.length} ${sd.decision} ${sdOut.length} ${page.slice(1)}`);
+  }
+  const jsonl = Array.from({ length: 120 }, (_, i) => JSON.stringify({ id: i, state: 'open', note: 'same words in every row' })).join('\n');
+  eq('Cb18-inline-whole', ["sed -n '1,700p' a.rs", 'cat a.rs', 'head -n 700 a.rs'].map((c) => (({ decision, reason }) => [decision, reason])(sedRun(c, src.slice(0, 29000), { SLIM_PLAIN_BYTES: '8192' }, false))),
+    Array(3).fill(['passthrough', 'windowed-read']));
+  // Data goes to its engine by content, inline or saved; JSON and JSONL under a source name too.
+  const csv = ['id,sku,title,price', ...Array.from({ length: 600 }, (_, i) => `${i},SKU-${1000 + i},Stoneware mug ${i % 7},${(i * 37) % 90}.50`)].join('\n');
+  const json = JSON.stringify(Array.from({ length: 160 }, (_, i) => ({ id: i, state: 'open', note: 'same words in every row' })), null, 1);
+  for (const [engine, name, text] of [['jsonl', 'rows.jsonl', jsonl], ['json', 'rows.json', json], ['csv', 'rows.csv', csv], ['log', 'app.log', APPLOG.slice(0, APPLOG.lastIndexOf('\n', 28000))]]) {
+    for (const saved of [false, true]) {
+      const runs = [`cat ${name}`, `sed -n '1,2000p' ${name}`, ...(engine === 'log' || engine === 'csv' ? [] : ['cat rows.md', "sed -n '1,2000p' rows.md"])].map((c) => sedRun(c, text, {}, saved));
+      const got = runs.map((x) => [x.decision, x.record.engine, bodyOf((x.result || {}).stdout || '')]);
+      check(`Cb18-data-${engine}-${saved ? 'saved' : 'inline'}`, got.every((g) => g[0] === 'compressed' && g[1] === engine && g[2] === got[0][2]), JSON.stringify(got.map((g) => [g[0], g[1], g[2].length])));
+    }
+  }
+  // Code rows that share a comma count look like a table: a read of source files alone stays text.
+  const goRows = (n) => Array.from({ length: n }, (_, i) => `\t\t{name: "case ${i}", in: ${i}, want: "out ${i}"},`).join('\n');
+  const rsRows = Array.from({ length: 150 }, (_, i) => `        ("audio_mute_${i}", Idempotent, Scope::Audio),`).join('\n');
+  for (const [command, text] of [["sed -n '10,159p' parse_test.go", goRows(150)], ['cat parse_test.go', goRows(150)], ["cd crates && sed -n '2581,2700p' src/mcp.rs; echo ==; sed -n 1,9p 'b c.rs'", rsRows]]) {
+    const x = sedRun(command, text, {}, false);
+    eq(`Cb18-source-rows-${command}`, [bytes(text) > 4096, x.decision, x.reason], [true, 'passthrough', 'windowed-read']);
+  }
+  const bigRows = sedRun("sed -n '10,900p' parse_test.go", goRows(890));
+  check('Cb18-source-rows-saved', bigRows.record.engine === 'text' && bytes(bodyOf(bigRows.result.stdout)) > 26000 && bigRows.result.stdout.includes('shorter ranges'), `${bigRows.decision} ${bigRows.record.engine}`);
+  for (const command of ["sed -n '1,601p' rows.txt", "sed -n '1,601p' a.go rows.csv", "cat a.go; sed -n '1,601p' rows.csv", 'cat a.go | head -601', "sed -n '1,601p' \"$F\"", 'psql -c "select 1"']) {
+    eq(`Cb18-table-${command}`, (({ decision, record }) => [decision, record.engine])(sedRun(command, csv, {}, false)), ['compressed', 'csv']);
+  }
+  // A cut inside a long line hides no whole line, yet the note still names the page.
+  const longLine = `${src.split('\n').slice(0, 399).join('\n')}\nconst blob = "${'QUJD'.repeat(5000)}";`;
+  for (const [name, text] of [['last-line', longLine], ['first-line', longLine.split('\n').reverse().join('\n')], ['two-lines', `${'a1'.repeat(10000)}\n${'b2'.repeat(10000)}`]]) {
+    const x = sedRun("sed -n '1,900p' a.js", text);
+    const out = (x.result || {}).stdout || '';
+    const m = /lines hidden or cut — Read (\S+) with offset (\d+), limit (\d+) for them, or print part of a long line with cut -c/.exec(out) || [];
+    const [win, lines] = [windowOf(out).split('\n'), text.split('\n')];
+    const at = win.findIndex((l) => /^\[slim: [\d,]+ B hidden\]$/.test(l));
+    const [from, to] = [Number(m[2]), Number(m[2]) + Number(m[3]) - 1];
+    check(`Cb18-long-line-${name}`, x.record.window.lines_hidden === 0 && x.record.window.bytes_hidden > 0 && m[1] === handleOf(out)
+      && win.slice(0, from - 1).join('\n') === lines.slice(0, from - 1).join('\n') && from - 1 <= at && lines[from - 1] !== win[from - 1]
+      && lines.slice(to).join('\n') === win.slice(win.length - (lines.length - to)).join('\n') && out.length < 30000, `${m.slice(1)} ${at} ${out.slice(-420)}`);
+  }
+  // A host limit raised by bashOutputMaxChars: whole up to 32,768 B, the usual threshold over it, then a window of that room.
+  const raised = (command, text, env) => call('Cb19', T, chEnv(T, 'bash', 'Bash', { command }, BASH(text), { bash_output_max_chars: 150000 }), env);
+  const bigDiff = [0, 1, 2].map((n) => commit6.replaceAll('part_', `part${n}_`)).join('\n');
+  const bigSrc = [src, src, src].join('\n');
+  for (const [name, command, text, reason] of [['diff', 'git diff main', bigDiff, 'plain-gate'], ['sed', "sed -n '1,2000p' a.rs", bigSrc, 'windowed-read'], ['cat', 'cat a.rs', bigSrc, 'windowed-read']]) {
+    const upTo = (n) => text.slice(0, text.lastIndexOf('\n', n));
+    const got = [upTo(32000), upTo(60000)].map((t) => raised(command, t)).map((x) => [x.decision, x.reason]);
+    eq(`Cb19-raised-whole-${name}`, [...got, raised(command, upTo(32000), { SLIM_PLAIN_BYTES: '8192' }).reason], [['passthrough', reason], ['passthrough', 'plain-gate'], reason]);
+    for (const [k, t, env] of [['over-default', text, {}], ['over-set', upTo(60000), { SLIM_PLAIN_BYTES: '8192' }]]) {
+      const x = raised(command, t, env);
+      const w = bytes(windowOf((x.result || {}).stdout || ''));
+      check(`Cb19-raised-${k}-${name}`, bytes(text) > 65536 && x.decision === 'compressed' && w > 30000 && w <= 32768 && x.result.stdout.includes('with offset'), `${bytes(t)} ${x.decision} ${x.reason} ${w}`);
+    }
+  }
+  for (const command of ["sed -n '1,700p' a.rs | grep row", "sed -n '1,700p' a.rs | head -700", "sed -n '1,700p' a.rs; wc -l a.rs", 'cat notes.txt', 'cat a.rs b.log', 'cat a.rs | head -700', 'head -c 40000 a.rs']) {
+    const x = sedRun(command, src);
+    check(`Cb18-other-4096-${command}`, x.decision === 'compressed' && bytes(bodyOf(x.result.stdout)) <= 4096 && !x.result.stdout.includes('shorter ranges'), `${x.decision} ${bytes(bodyOf((x.result || {}).stdout || ''))}`);
+  }
+  const { RANGE_CMD, SOURCE_CMD } = createRequire(import.meta.url)(path.join(SCRIPTS, 'delivery/channels.cjs'));
+  for (const cmd of ['sed -n 330,470p a.rs', 'sed -n "10,$p" a.rs b.rs', "sed -n -e '5p' 'my file.rs'", 'cd "$DIR" && sed -n 1,9p a.rs\nsed -n 20,40p b.rs;',
+    'cat a.rs', 'cat -n a.rs', 'cat a.rs src/b.tsx README.md', "cat 'my file.rs'", 'cat my\\ file.rs', 'cat "$D/a.rs"', 'cat src/*.liquid', 'cat .github/workflows/ci.yml', 'cat lib/min.js src/lock.ts',
+    'head a.py', 'head -n 50 a.py', 'head -n50 a.py', 'head -50 a.py', 'tail a.py', 'tail -n 50 a.py', 'tail -n +50 a.py', 'tail -n+50 a.py', 'tail -50 a.py b.py',
+    'cat a.rs; sed -n 1,400p b.rs', 'cd src && sed -n 1,9p notes.txt; echo ===B; cat -n b.ts\nhead -20 c.go;']) check(`Cb18-range-${cmd}`, RANGE_CMD.test(cmd), cmd);
+  for (const cmd of ["sed -n '/fn a/,/^}/p' a.rs", "sed '1,5p' a.rs", "sed -n '1,5p'", 'sed -n 1,5p a.rs > b.rs', 'sed -n 1,5p <(git log)', 'sed -n 1,5p a.rs; echo $(git log)', 'echo "$(git log)"; sed -n 1,5p a.rs',
+    'git log; sed -n 1,5p a.rs', 'sed -n 1,5p a.rs &', 'echo sed -n 1,5p a.rs',
+    ...['notes.txt', 'page.html', 'icon.svg', 'dump.sql', 'app.log', 'rows.json', 'rows.jsonl', 'rows.csv', 'feed.xml', 'a.js.map', 'a.patch', 'yarn.lock', 'app.min.js', "'app.min.css'", 'package-lock.json', 'pnpm-lock.yaml',
+      'Makefile', '.env', '"$F"', 'docs/adr/0137*', 'a.rsx', 'a.rs b.log', 'b.log a.rs', '-', '-A a.rs', '-n', 'a.rs | head', 'a.rs > b.rs', 'a.rs 2>/dev/null', 'a.rs && git log', 'a.rs || true', 'a.rs &', '<<EOF\na.rs\nEOF', '$(ls).rs', '`ls`.rs', '<(git log) a.rs'].map((x) => `cat ${x}`),
+    'cat', 'head -c 500 a.rs', 'tail -c 500 a.rs', 'tail -f a.rs', 'tail -n 5 -f a.rs', 'head -n a.rs', 'head -20 notes.txt', 'tail -n +5 rows.csv', 'cat a.rs; sed -n 1,5p b.rs; cat c.log', 'cat a.rs; wc -l a.rs', 'bat a.rs', 'sudo cat a.rs', 'xcat a.rs']) check(`Cb18-not-range-${cmd}`, !RANGE_CMD.test(cmd), cmd);
+  // The matcher sees every Bash command: a hostile 50 KB one must not make it backtrack for long.
+  for (const [k, unit, end] of [['cat ', 'a', ''], ['cat ', 'a.rs ', '|'], ['cat ', '.min.rs', '|'], ['cat ', "'a.rs'", '|'], ['sed -n 1,5p ', 'a.rs ', '|'], ['sed -n 1,5p ', '.min.rs', '|'], ['', 'sed -n 1,5p a.rs;', '|'], ['cat "', 'a.rs$', ''], ['cat ', '\\ ', '|'], ['', 'cat a.rs;', '|'], ['', 'cat a.rs; sed -n 1,5p b.rs; echo x\n', '|'], ['cat a.rs', ' \n', '|'], ['head -n', ' ', 'x'], ['tail -', '9', 'x']]) {
+    const cmd = `${k}${unit.repeat(Math.ceil(50000 / unit.length))}${end}`;
+    const t = performance.now();
+    check(`Cb18-hostile-${JSON.stringify(k + unit)}`, !RANGE_CMD.test(cmd) && !SOURCE_CMD.test(cmd) && performance.now() - t < 200, `${performance.now() - t} ms`);
+  }
   for (const cmd of ['cat src/http/page.html', 'cat docs/https-setup.html', 'cat ~/work/http-server/public/index.html']) {
     const x = call('Cb6-path-word', T, chEnv(T, 'bash', 'Bash', { command: cmd }, persistedPage));
     check(`Cb6-path-word-${cmd}`, x.record.engine !== 'html', `${x.decision} ${x.record.engine}`);

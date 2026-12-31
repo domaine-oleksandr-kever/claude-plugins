@@ -55,7 +55,7 @@ const { spans, jsonBlobs } = require('./spans.cjs');
  * @property {{bytesIn: number, bytesOut: number, pct: number, ms: number, stages: string[]}} stats
  * @property {Spill} [spill]                   the original, for the caller to store (compressed only)
  * @property {Spill[]} [parts]                 payloads the text cites by path (crush rows, Figma id map)
- * @property {{nodes: number, hidden: number, folded: number}} [meta]  figma-nodes counters
+ * @property {{nodes: number, hidden: number, folded: number} | {hunks: {file: string, hunks: number, from: number, to: number}[], headers: {lines: number, from: number, to: number}|null}} [meta]  figma-nodes counters; a windowed diff: its hidden hunks and headers
  * @property {{lines_total: number, lines_hidden: number, bytes_hidden: number}} [window]
  * @property {string[]} warnings
  */

@@ -268,8 +268,13 @@ its first and last 512 B, each cut an inline `[slim: <bytes> B hidden]`; file an
 A line is hunk body only while its hunk's `@@ -a,b +c,d @@` counts are open (an omitted count is 1;
 a combined diff's `@@@` counts each parent and reads a two-column prefix; `\ No newline at end of
 file` counts against neither side and never splits a -/+ block; an `@@` line whose counts do not parse keeps its hunk open until
-the next `diff`/`@@` line), so a `git log -p` commit header and its indented message after a file's
-last hunk are prose, never context.
+the next `diff`/`@@`/`commit <sha>` line or `---`/`+++` pair), so a `git log -p` commit header and its indented message after a file's
+last hunk are prose, never context. Three shapes have no such counts to trust. A word diff has no -/+
+column: in a hunk that holds a `[-old-]`/`{+new+}` mark or a lone `~` (`porcelain`) and does not read as
+a plain hunk (valid prefixes, a change, counts that close exactly), every marked line is a changed line
+and an unmarked one is context. A diff filtered of its `@@` lines (`git diff | grep '^[+-]'`) has its hunk
+body from the `---`/`+++` pair to the next header, and a hunk filtered of its context ends at the next
+`---`/`+++`/`@@`. A text cut mid-hunk opens with hunk body up to its first header.
 A diff still over budget then loses whole runs of unchanged context, largest first, each run one
 `[slim: <hidden> of <total> lines hidden (<bytes> B)]` line. Only when headers, prose and changed
 lines alone overflow does the ranked window apply. It starts from everything hidden and keeps whole
@@ -285,7 +290,13 @@ before its files, a multi-file diff its file list before its changed lines. Each
 between kept lines is one marker (a stretch no longer than its marker stays; adjacent markers
 merge), every marker counts original lines and bytes, and the output never exceeds `budgetBytes`
 once that holds one marker line. Any line over 1,024 B keeps its first and last 512 B. A diff never
-takes the character window. `window` counts every cut.
+takes the character window. `window` counts every cut; `meta: { hunks: [{ file, hunks, from, to }],
+headers: { lines, from, to } | null }` says what went: `hunks` lists, per `diff` section that lost a
+changed line (a `---`/`+++` pair opens a section where the `diff` line is gone), how many of its hunks did
+(0 = the text has no `@@` line for them) and the first and last such line of the original (1-based); `file`
+is the path without its `a/`-style prefix, read from the `diff` line, else from `rename to` or `---`/`+++`;
+`headers` counts the hidden non-empty lines outside a hunk, `index`/`---`/`+++` left out. Neither =
+only unchanged context or `index`/`---`/`+++` lines went.
 
 **a11y** — a Playwright or Chrome DevTools MCP accessibility snapshot in its own grammar, the lines
 around the tree kept verbatim. A nameless, ref-less `generic`/`none` wrapper is flattened into its
@@ -319,7 +330,7 @@ children become one `- … N nodes below [refs …]: names …` line listing the
   spill?: { kind: 'original', payload, suggestedName },      // compressed only: the input, to keep
   parts?: [{ kind: 'rows' | 'ids', payload, suggestedName }],// payloads the text cites by path
   window?: { lines_total, lines_hidden, bytes_hidden },      // text engine only
-  meta?: { nodes, hidden, folded },                         // figma-nodes: visible, hidden-dropped, folded node counts
+  meta?: { nodes, hidden, folded } | { hunks, headers },    // figma-nodes: visible, hidden-dropped, folded node counts; a windowed diff: its hidden hunks and headers
                                                             // a11y: { format, nodes, folds, folded, imgs, cut }
   warnings: string[],
 }

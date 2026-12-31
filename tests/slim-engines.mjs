@@ -298,7 +298,73 @@ function ecRows() {
     const rl = r.text.split('\n');
     const changed = d.split('\n').filter((l) => /^[-+] /.test(l) || l.startsWith('@@'));
     check('EC-diff-multi-hunk-changes-kept', r.decision === 'compressed' && bytes(r.text) <= 8192 && changed.every((l) => rl.includes(l)) && / of [\d,]+ lines hidden \([\d,]+ B\)\]/.test(r.text), `${bytes(r.text)} ${r.text.slice(0, 200)}`);
+    eq('EC-diff-hunks-context-only', r.meta, { hunks: [], headers: null });
+    const two = `${d}\n${d.replaceAll('main', 'my page')}`;
+    const small = compress({ data: two }, { ...O, plainBytes: 1024, budgetBytes: 1024 });
+    const gone = two.split('\n').map((l, i) => [l, i + 1]).filter(([l]) => /^[-+]  /.test(l));
+    check('EC-diff-hunks-named', small.meta.hunks.map((h) => h.file).join() === 'sections/main.liquid,sections/my page.liquid'
+      && small.meta.hunks.every((h) => h.hunks > 0 && h.hunks <= 20 && [h.from, h.to].every((n) => gone.some(([, k]) => k === n))), JSON.stringify(small.meta));
     check('EC-diff-multi-hunk-verbatim', rl.filter((l) => !l.startsWith('[slim: ')).every((l) => d.split('\n').includes(l)), 'a line was rewritten');
+  }
+  {
+    // What went is told apart where the prefix column or the @@ counts are missing. `want`: the hidden
+    // changed lines; each must sit in the span of its own file, and nothing else is called a header.
+    const win = (lines, budget = 4096) => compress({ data: lines.join('\n') }, { ...O, engine: 'text', plainBytes: budget, budgetBytes: budget });
+    const hiddenOf = (lines, r) => {
+      const gone = [];
+      let i = 0;
+      for (const l of r.text.split('\n')) {
+        const m = /^\[slim: ([\d,]+) of [\d,]+ lines hidden/.exec(l);
+        if (!m) { i++; continue; }
+        for (let k = Number(m[1].replace(/,/g, '')); k--; i++) gone.push(i);
+      }
+      return gone;
+    };
+    const told = (id, lines, changed, fileOf, hunks) => {
+      const r = win(lines);
+      const gone = hiddenOf(lines, r).filter((i) => changed(lines[i]));
+      const at = (i) => r.meta.hunks.filter((h) => i + 1 >= h.from && i + 1 <= h.to).map((h) => h.file).join();
+      check(id, gone.length > 0 && r.meta.headers === null && gone.every((i) => (fileOf ? at(i) === fileOf(lines[i]) : at(i))) && r.meta.hunks.every((h) => hunks(h.hunks)),
+        `${gone.length} ${JSON.stringify(r.meta)}`);
+    };
+    const head = (f) => [`diff --git a/${f}.js b/${f}.js`, 'index 1111111..2222222 100644', `--- a/${f}.js`, `+++ b/${f}.js`];
+    const hunk = (f, body, pad) => Array.from({ length: 25 }, (_, h) => [`@@ -${h * 20 + 1},7 +${h * 20 + 1},7 @@`,
+      ...[0, 1, 2].map((i) => `${pad}const keep_${f}_${h}_${i} = compute(oldArg);`), ...body(f, h), ...[3, 4, 5].map((i) => `${pad}const keep_${f}_${h}_${i} = compute(oldArg);`)]).flat();
+    const all = (body, pad) => ['f0', 'f1', 'f2', 'f3'].flatMap((f) => [...head(f), ...hunk(f, body, pad)]);
+    const nameOf = (l) => `${/\b(f\d)_/.exec(l)[1]}.js`;
+    const words = (pad) => all((f, h) => [`${pad}const ${f}_${h} = compute([-oldArg-]{+newArg+});`], pad);
+    const plain = all((f, h) => [`-  const ${f}_${h} = compute(oldArg);`, `+  const ${f}_${h} = compute(newArg);`], '   ');
+    const some = (n) => n > 0;
+    for (const [name, pad] of [['indented', '    '], ['unindented', '']]) told(`EC-diff-word-${name}`, words(pad), (l) => l.includes('{+'), nameOf, some);
+    told('EC-diff-word-yaml', all((f, h) => [`  ${f}_${h}: [-a-]{+b+}`, '- name: keep'], '- '), (l) => l.includes('{+'), nameOf, some);
+    told('EC-diff-word-porcelain', all((f, h) => [` const ${f}_${h} = `, '-old', '+new', '~'], ' ').flatMap((l) => (/^ const keep/.test(l) ? [l, '~'] : [l])), (l) => /^[+-](old|new)$/.test(l), null, some);
+    told('EC-diff-no-hunk-lines', plain.filter((l) => /^[+-]/.test(l)), (l) => /^[+-] /.test(l), nameOf, (n) => n === 0);
+    told('EC-diff-no-context', plain.filter((l) => /^[-+@]/.test(l)), (l) => /^[+-] /.test(l), nameOf, some);
+    // Cut mid-hunk: the first hunk's rest has no header above it.
+    const cut = [...Array.from({ length: 200 }, (_, i) => `+  const cut_${i} = compute(newArg);`), ...head('f9'), '@@ -1 +1 @@', '-a', '+b'];
+    told('EC-diff-cut-mid-hunk', cut, (l) => l.startsWith('+  '), () => 'the diff', (n) => n === 1);
+    // A regex that looks like a word-diff mark in the context of a plain diff is context.
+    const regex = ['f0', 'f1'].flatMap((f) => [...head(f), ...Array.from({ length: 12 }, (_, h) => [`@@ -${h * 9 + 1},7 +${h * 9 + 1},7 @@`,
+      ...[0, 1, 2, 3, 4, 5].map((i) => `   const slug_${f}_${h}_${i} = /^[a-z][-a-z0-9-]*$/.test(value);`), '-  a', '+  b'].flat()).flat()]);
+    eq('EC-diff-regex-is-no-word-mark', win(regex).meta, { hunks: [], headers: null });
+
+    // The path of every header form, spaces and CRLF included.
+    const body = (n) => ['@@ -0,0 +1,120 @@', ...Array.from({ length: 120 }, (_, i) => `+line ${n} ${i} of the added text`)];
+    const forms = {
+      'dir-b': [['diff --git a/lib b/x.js b/lib b/x.js', '--- a/lib b/x.js\t', '+++ b/lib b/x.js\t'], 'lib b/x.js'],
+      'no-prefix': [['diff --git my dir/a file.js my dir/a file.js', '--- my dir/a file.js\t', '+++ my dir/a file.js\t'], 'my dir/a file.js'],
+      combined: [['diff --cc my dir/a file.js', 'index 1,2..3', '--- a/my dir/a file.js', '+++ b/my dir/a file.js'], 'my dir/a file.js'],
+      rename: [['diff --git a/my dir/a file.js b/my dir/new file.js', 'similarity index 85%', 'rename from my dir/a file.js', 'rename to my dir/new file.js', '--- a/my dir/a file.js', '+++ b/my dir/new file.js'], 'my dir/new file.js'],
+      mnemonic: [['diff --git i/src/a.js w/src/a.js', '--- i/src/a.js', '+++ w/src/a.js'], 'src/a.js'],
+      deleted: [['diff --git a/src/a b.js b/src/a b.js', 'deleted file mode 100644', '--- a/src/a b.js', '+++ /dev/null'], 'src/a b.js'],
+      'no-diff-line': [['--- a/src/a b.js', '+++ b/src/a b.js'], 'src/a b.js'],
+    };
+    for (const [name, [header, want]] of Object.entries(forms)) {
+      for (const eol of ['', '\r']) {
+        const lines = [...head('first'), ...body(1), ...header, ...body(2), ...head('last'), ...body(3)].map((l) => l + eol);
+        eq(`EC-diff-name-${name}${eol && '-crlf'}`, win(lines, 1500).meta.hunks.map((h) => h.file), ['first.js', want, 'last.js']);
+      }
+    }
   }
   {
     const d = ['diff --git a/x b/x', '--- a/x', '+++ b/x', '@@ -1 +1 @@', `-${'a'.repeat(3000)}`, `+${'a'.repeat(3000)}b`].join('\n');

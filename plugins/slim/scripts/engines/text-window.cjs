@@ -99,44 +99,132 @@ const RANK_BODY = 4;
 const PATHS = /^(?:index [0-9a-f]|--- |\+\+\+ )/;
 const HUNK = /^(@{2,}) ((?:-\d+(?:,\d+)? )+)\+\d+(?:,(\d+))? \1/;
 
+// A line no hunk body holds: the next hunk, file or commit.
+const HUNK_END = /^(?:@@|diff |commit [0-9a-f]{7,})/;
+const blank = (l) => l === '' || l === '\r';
+const prefixOf = (l, n) => {
+  const p = blank(l) ? ' '.repeat(n) : l.slice(0, n);
+  return p.length === n && /^[ +-]+$/.test(p) ? p : null;
+};
+const has = (l, a, b) => { const i = l.indexOf(a); return i >= 0 && l.indexOf(b, i + 2) >= 0; };
+// A line that --word-diff (`[-old-]`, `{+new+}`) or --word-diff=porcelain (a lone `~`) marked.
+const wordMark = (l) => has(l, '[-', '-]') || has(l, '{+', '+}');
+const wordEol = (l) => l === '~' || l === '~\r';
+// The side a word-diff line counts on: '-' or '+' when one marker wraps all of it, else both.
+function wordSide(l) {
+  const t = l.trim();
+  if (t.startsWith('[-') && t.indexOf('-]') === t.length - 2) return '-';
+  return t.startsWith('{+') && t.indexOf('+}') === t.length - 2 ? '+' : ' ';
+}
+const spent = (h) => h.add <= 0 && h.old.every((x) => x <= 0);
+function take(h, p) {
+  if (!p.includes('-')) h.add--;
+  for (let i = 0; i < h.old.length; i++) if (p[i] !== '+') h.old[i]--;
+}
+
+// Whether line `i` is a `---`/`+++` file header where no @@ counts tell it from a changed line.
+function pathLine(lines, i) {
+  const l = lines[i];
+  if (l.startsWith('--- ')) return /^--- (?:"?a\/|\/dev\/null)/.test(l) || (lines[i + 1] || '').startsWith('+++ ');
+  return l.startsWith('+++ ') && (/^\+\+\+ (?:"?b\/|\/dev\/null)/.test(l) || (lines[i - 1] || '').startsWith('--- '));
+}
+
+// The hunk { old: lines left per parent, add: new lines left } whose body starts at line `from`, or null
+// when it has none. `word` = the last body line a word diff marked, -1 for a plain hunk: a word diff has
+// no -/+ column, so its lines never read as a valid body that closes on its counts and holds a change.
+function openHunk(lines, from, hunk) {
+  if (spent(hunk)) return null;
+  hunk.word = -1;
+  let porcelain = false;
+  let end = from;
+  for (; end < lines.length && !HUNK_END.test(lines[end]) && !(hunk.add === Infinity && pathLine(lines, end)); end++) {
+    if (wordEol(lines[end])) porcelain = true;
+    if (wordMark(lines[end]) || wordEol(lines[end])) hunk.word = end;
+  }
+  if (hunk.word < 0 || porcelain) return hunk;
+  const left = { old: hunk.old.slice(), add: hunk.add };
+  let changed = false;
+  for (let i = from; i < end; i++) {
+    if (lines[i][0] === '\\') continue;
+    const p = prefixOf(lines[i], left.old.length);
+    if (!p) break;
+    changed = changed || /[+-]/.test(p);
+    take(left, p);
+    if (!spent(left)) continue;
+    if (changed) hunk.word = -1;
+    break;
+  }
+  return hunk;
+}
+
+// The hunk a text cut mid-hunk (`git diff | sed -n '60,900p'`) starts in, or null.
+function headless(lines, parents) {
+  let end = 0;
+  while (end < lines.length && !HUNK_END.test(lines[end]) && !pathLine(lines, end)) end++;
+  const body = lines.slice(0, end);
+  if (!end) return null;
+  const plain = body.every((l) => l !== '---' && (l[0] === '\\' || wordEol(l) || prefixOf(l, 1)));
+  // Before a file header the lines may be another command's output: only a sure mark makes them a hunk.
+  const cut = (lines[end] || '').startsWith('@@') ? plain || body.some(wordMark)
+    : plain ? body.some((l) => /^[+-]/.test(l)) : body.some((l) => has(l, '{+', '+}') || wordSide(l) === '-');
+  if (!cut) return null;
+  return openHunk(lines, 0, { old: Array(parents).fill(Infinity), add: Infinity });
+}
+
 // Per line: kind ('h' header or prose, ' ' context, '-'/'+' changed, '\\' a no-newline note), the width
 // of its body prefix, and its window rank. A line is hunk body only while its hunk's @@ counts are
-// open, so a commit header or message after a file's last hunk is prose, not context.
+// open, so a commit header or message after a file's last hunk is prose, not context. Where the @@ line
+// was filtered out (`git diff | grep '^[+-]'`), the body runs from `---`/`+++` to the next header.
 function classify(lines) {
   const kind = [];
   const width = [];
   const rank = [];
-  let open = null; // { n: parents, old: lines left per parent, add: new lines left }
+  const first = lines.find((l) => l.startsWith('@@'));
+  let parents = first ? Math.max(1, /^@+/.exec(first)[0].length - 1) : 1;
+  const unbounded = () => ({ old: Array(parents).fill(Infinity), add: Infinity });
+  let open = headless(lines, parents);
   let subject = false;
   const push = (k, w, r) => { kind.push(k); width.push(w); rank.push(r); };
-  for (const l of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
     if (l.startsWith('@@')) {
       const m = HUNK.exec(l);
       const olds = m ? m[2].trim().split(' ').map((r) => (r.includes(',') ? Number(r.split(',')[1]) : 1)) : [];
-      // An @@ line whose counts do not parse keeps the hunk open until the next diff or @@ line.
-      open = m && olds.length === m[1].length - 1
-        ? { n: olds.length, old: olds, add: m[3] === undefined ? 1 : Number(m[3]) }
-        : { n: 1, old: [Infinity], add: Infinity };
-      if (open.add <= 0 && open.old.every((x) => x <= 0)) open = null;
+      // An @@ line whose counts do not parse keeps the hunk open until the next header or @@ line.
+      open = openHunk(lines, i + 1, m && olds.length === m[1].length - 1
+        ? { old: olds, add: m[3] === undefined ? 1 : Number(m[3]) }
+        : { old: [Infinity], add: Infinity });
       push('h', 0, RANK_BODY);
       subject = false;
       continue;
     }
-    if (l.startsWith('diff ')) open = null;
+    // A hunk filtered of its context never closes: the next file's `---`, `+++`, @@ ends it.
+    if (HUNK_END.test(l) || (open && (open.add === Infinity ? pathLine(lines, i) : l.startsWith('--- ') && (lines[i + 1] || '').startsWith('+++ ')
+      && (lines[i + 2] || '').startsWith('@@') && !(open.add === 1 && open.old.every((x) => x === 1))))) open = null;
     if (l[0] === '\\') { push('\\', 0, RANK_BODY); continue; }
-    const p = open && (l === '' ? ' '.repeat(open.n) : l.slice(0, open.n));
-    if (p && p.length === open.n && /^[ +-]+$/.test(p)) {
-      push(p.includes('-') ? '-' : p.includes('+') ? '+' : ' ', l === '' ? 0 : open.n, RANK_BODY);
-      if (!p.includes('-')) open.add--;
-      for (let i = 0; i < open.n; i++) if (p[i] !== '+') open.old[i]--;
-      if (open.add <= 0 && open.old.every((x) => x <= 0)) open = null;
+    const p = open && prefixOf(l, open.old.length);
+    if (open && open.word >= 0) {
+      const eol = wordEol(l);
+      const signed = p && /[+-]/.test(p);
+      push(signed ? (p.includes('-') ? '-' : '+') : wordMark(l) ? '+' : ' ', 0, RANK_BODY);
+      if (!eol) take(open, signed ? p : wordSide(l).repeat(open.old.length));
+      if (i >= open.word && (eol || spent(open))) open = null;
+      continue;
+    }
+    if (p) {
+      push(p.includes('-') ? '-' : p.includes('+') ? '+' : ' ', blank(l) ? 0 : open.old.length, RANK_BODY);
+      take(open, p);
+      if (spent(open)) open = null;
       continue;
     }
     if (open) { push('h', 0, RANK_BODY); continue; }
+    if (l.startsWith('diff ')) parents = /^diff --c/.test(l) ? 2 : 1;
+    else if (/^index [0-9a-f]+,/.test(l)) parents = l.split('..')[0].split(',').length;
     const commit = /^commit [0-9a-f]{7,}/.test(l);
     const subj = subject && /^ {4}\S/.test(l);
     if (commit || l.startsWith('diff ') || subj) subject = commit;
     push('h', 0, commit || subj ? RANK_COMMIT : l.startsWith('diff ') ? RANK_DIFF : PATHS.test(l) ? RANK_PATHS : RANK_PROSE);
+    if (pathLine(lines, i) && /^[ +-]/.test(lines[i + 1] || '') && !pathLine(lines, i + 1)) open = openHunk(lines, i + 1, unbounded());
   }
   return { kind, width, rank };
 }
@@ -215,7 +303,75 @@ function diffWindow(text, budget) {
       lines_hidden: hidden.reduce((x, p) => x + p.lines, 0),
       bytes_hidden: parts.reduce((x, p) => x + (p.hid ? p.bytes : p.cut), 0),
     },
+    meta: hiddenPlaces(parts, lines, kind),
   };
+}
+
+const unquoted = (p) => p.replace(/\r$/, '').replace(/\t.*$/, '').replace(/^"(.*)"$/, '$1');
+// The path both halves of a `diff --git a/<path> b/<path>` line (any one-letter prefix, or none) or a
+// combined diff's line names, or null: a rename or another `diff` is named by the lines that follow it.
+function diffPath(line) {
+  const l = line.replace(/\r$/, '');
+  const cc = /^diff --(?:cc|combined) (.+)$/.exec(l);
+  if (cc) return unquoted(cc[1]);
+  const both = l.slice('diff --git '.length);
+  const mid = (both.length - 1) / 2;
+  if (!l.startsWith('diff --git ') || both[mid] !== ' ') return null;
+  const [x, y] = [unquoted(both.slice(0, mid)), unquoted(both.slice(mid + 1))];
+  if (x === y) return x;
+  return /^[a-z]\//.test(x) && /^[a-z]\//.test(y) && x.slice(2) === y.slice(2) ? y.slice(2) : null;
+}
+
+// hunks: per file section of the original, the hunks that lost a changed line: { file, hunks, from, to },
+// the last two the 1-based lines of its first and last hidden change; hunks 0 = their @@ lines are not in
+// the text. headers: { lines, from, to } of the hidden lines that are neither hunk nor `index`/`---`/`+++`
+// (a renamed or deleted file, a commit), or null.
+function hiddenPlaces(parts, lines, kind) {
+  const out = [];
+  let headers = null;
+  let file = 'the diff';
+  let sure = false; // `file` came from a line that names it exactly
+  let headed = true; // the section already has its `---`/`+++`: another pair starts a new one
+  let before = null; // the `---` path of the section
+  let section = 0;
+  let hunk = -1; // the @@ line, -1 the hunk a cut text starts in, null none seen since the file header
+  let i = 0;
+  let cur = null;
+  const header = (l) => {
+    const path = /^(---|\+\+\+) (.+)$/.exec(l.replace(/\r$/, ''));
+    const moved = /^(?:rename|copy) to (.+)$/.exec(l.replace(/\r$/, ''));
+    if (l.startsWith('diff ')) {
+      const name = diffPath(l);
+      file = name || (/ (\S+)\s*$/.exec(l) || [])[1] || file;
+      [sure, headed, before, section, hunk] = [name !== null, false, null, i, null];
+    } else if (moved && !sure) {
+      [file, sure] = [unquoted(moved[1]), true];
+    } else if (path) {
+      const p = unquoted(path[2]);
+      if (path[1] === '---' || before === null) {
+        if (headed) [sure, section, hunk, before] = [false, i, null, null];
+        headed = true;
+      }
+      // One-letter prefixes go only when the two sides differ: without prefixes they are the same path.
+      if (!sure && p !== '/dev/null') file = p === before ? p : p.replace(/^[a-z]\//, '');
+      before = path[1] === '---' ? p : null;
+    }
+  };
+  for (const p of parts) {
+    for (const end = i + p.lines; i < end; i++) {
+      if (kind[i] === 'h') {
+        if (lines[i].startsWith('@@')) { hunk = i; continue; }
+        header(lines[i]);
+        if (!p.hid || blank(lines[i]) || PATHS.test(lines[i])) continue;
+        headers = { lines: (headers ? headers.lines : 0) + 1, from: headers ? headers.from : i + 1, to: i + 1 };
+      } else if (p.hid && (kind[i] === '-' || kind[i] === '+')) {
+        if (!cur || cur.section !== section) out.push(cur = { section, hunk: null, file, hunks: 0, from: i + 1, to: 0 });
+        if (cur.hunk !== hunk) { cur.hunk = hunk; cur.hunks++; }
+        cur.to = i + 1;
+      }
+    }
+  }
+  return { hunks: out.map(({ file: f, hunks, from, to }) => ({ file: f, hunks, from, to })), headers };
 }
 
 // The ranked window of a diff, never over `budget` once it holds one marker: everything starts hidden,
@@ -339,7 +495,7 @@ function focusWindow(lines, budget, [fa, fb]) {
   return { text: out.join('\n'), window: { lines_total: lines.length, lines_hidden: hiddenLines, bytes_hidden: hiddenBytes } };
 }
 
-// → { text, window:{lines_total, lines_hidden, bytes_hidden} }, or null when `text` already fits. `focus`
+// → { text, window:{lines_total, lines_hidden, bytes_hidden}, meta? (a diff: hiddenPlaces) }, or null when `text` already fits. `focus`
 // (a question about the text) moves the window to the lines that match it when head and tail would hide them.
 function windowText(text, budget = DEFAULT_BUDGET, focus = null) {
   if (utf8(text) <= budget) return null;
@@ -373,7 +529,7 @@ function run(text, opts, ctx) {
   const focus = ctx && ctx.hint && typeof ctx.hint.focus === 'string' ? ctx.hint.focus : null;
   const w = windowText(text, opts.budgetBytes || DEFAULT_BUDGET, focus);
   if (!w) return { decision: 'passthrough', reason: 'plain-gate', text };
-  return { decision: 'compressed', text: w.text, stages: ['window'], window: w.window };
+  return { decision: 'compressed', text: w.text, stages: ['window'], window: w.window, meta: w.meta };
 }
 
 module.exports = { id: 'text', run, windowText, charWindow, DEFAULT_BUDGET };

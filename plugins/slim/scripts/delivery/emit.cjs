@@ -43,8 +43,31 @@ const tail = (stats, file) => `${stats ? `\n\n${stats}` : ''}\n\n<<full=${file} 
 
 const readNote = () => 'slim: compressed view — line numbers are not file lines; Read with offset/limit before an Edit';
 // A diff window's hidden hunks are lines of the original at their own numbers: the reader is told where.
-const diffNote = (w, file) => `slim: ${commas(w.lines_hidden)} of ${commas(w.lines_total)} diff lines hidden — ` +
-  `the whole diff is ${file}; Read it with offset/limit (line N there is line N of the diff) for the hidden hunks`;
+// `hunks` and `headers` = the diff window's meta; neither = only unchanged context or
+// `index`/`---`/`+++` lines went. A file whose @@ lines are not in the text has no hunk count.
+const HUNKS_MAX = 700;
+function diffNote(w, file, { hunks, headers }) {
+  const head = `slim: ${commas(w.lines_hidden)} of ${commas(w.lines_total)} diff lines hidden`;
+  if (!hunks.length && !headers) return `${head}, no changed line among them — the whole diff is ${file}`;
+  const named = [];
+  let used = 0;
+  for (const h of hunks) {
+    const one = `${h.file.length > 120 ? `…${h.file.slice(-119)}` : h.file}${h.hunks ? ` ${h.hunks}` : ''} (lines ${h.from}–${h.to})`;
+    used += utf8(one) + 2;
+    if (used > HUNKS_MAX) break;
+    named.push(one);
+  }
+  const more = hunks.length - named.length;
+  const lost = [
+    hunks.length && `for the hidden hunks: ${named.join(', ')}${more ? `, +${more} more files` : ''}`,
+    headers && `for the ${commas(headers.lines)} hidden file header or commit lines (lines ${headers.from}–${headers.to})`,
+  ].filter(Boolean).join('; and ');
+  return `${head} — the whole diff is ${file}; Read it with offset/limit (line N there is line N of the diff) ${lost}`;
+}
+// A window over files the model printed to read: the exact page that is missing, 1-based lines from–to.
+// A window that cut inside a line counts no hidden line, and a shorter range would not split that line.
+const rangeNote = (w, file, [from, to]) => `slim: ${commas(to - from + 1)} of ${commas(w.lines_total)} lines hidden${w.lines_hidden ? '' : ' or cut'} — ` +
+  `Read ${file} with offset ${from}, limit ${to - from + 1} for them, or print ${w.lines_hidden ? 'shorter ranges with sed -n' : 'part of a long line with cut -c'}`;
 
 const URL_RE = /https?:\/\/[^\s'"<>|;]+/;
 const FILE_RE = /file:\/\/([^\s'"<>|;]+)/;
@@ -133,4 +156,4 @@ function alreadySlim(texts, whole, bound, sessionId) {
   });
 }
 
-module.exports = { bytesOf, pctOf, commas, statsLine, withStats, tail, readNote, diffNote, hintLine, stubText, stubFor, alreadySlim, STUB_MARK, STUB_CAP };
+module.exports = { bytesOf, pctOf, commas, statsLine, withStats, tail, readNote, diffNote, rangeNote, hintLine, stubText, stubFor, alreadySlim, STUB_MARK, STUB_CAP };

@@ -38,7 +38,7 @@ slim is a Claude Code hooks module (mods) and nothing else. Other hosts do not r
 runs as a classic hook. The hooks run wherever the plugin loads. The drawing (the ToolResult line,
 the ToolGroup suffix and the toast) shows in the terminal and the desktop app.
 
-Current release: **slim v0.17.10**.
+Current release: **slim v0.17.11**.
 
 ## Install
 
@@ -81,7 +81,7 @@ host's hook engine validates a hook's result against the built-in tool's output 
 | Channel | Candidate when | What slim does |
 |---|---|---|
 | MCP (`mcp__*`) | result over 4,096 B, or the host's overflow notice | each text block sniffed like any other channel's text: JSON, JSONL, fenced JSON, Figma JSX, XML, SVG, linter output, delimited tables and logs compressed, browser accessibility snapshots folded; plain, guarded and HTML text untouched; spill-and-stub when still too large (below) |
-| Bash | stdout over 4,096 B that is JSON, JSONL, a delimited table or (for a fetch command) HTML or XML; over 16,384 B from a log command; over 8,192 B from a linter or a listing command; over `SLIM_PLAIN_BYTES`; or any output the host saved to a file (plain text included, whatever its size) | stdout only; stderr and the other fields are kept |
+| Bash | stdout over 4,096 B that is JSON, JSONL, a delimited table (not from a plain read of source files) or (for a fetch command) HTML or XML; over 16,384 B from a log command; over 8,192 B from a linter or a listing command; over `SLIM_PLAIN_BYTES`; or any output the host saved to a file (plain text included, whatever its size) | stdout only; stderr and the other fields are kept |
 | Read | a whole-file read of a `.log`, `.jsonl`, `.ndjson`, `.csv`, `.tsv` or `.xml` file over 32,768 B, or of a `.json` data file the host cut at its token cap | the file view is compressed; see the Read rules below |
 | WebFetch | result over 16,384 B that is JSON, HTML, XML or a delimited table, or over `SLIM_PLAIN_BYTES` | JSON, JSONL, HTML, XML and csv engines, else a window |
 | WebSearch | a result string over `SLIM_PLAIN_BYTES` | that string is windowed; the others are untouched |
@@ -167,7 +167,7 @@ same ones. In a `;` file, slim reads `1.299,00` as a number. Over the channel's 
 rows go first (3, then none), then the samples (one per column). If the profile is still over the
 cap, slim stubs it.
 
-The table engine runs on Bash whatever the command, on WebFetch, on a Read of a `.csv` / `.tsv` file,
+The table engine runs on Bash for any command but a plain read of source files, on WebFetch, on a Read of a `.csv` / `.tsv` file,
 on an @-mentioned one, and on MCP text. For a row, a column or a filter, the footer names
 `lookup({ path, question })` on the original.
 
@@ -196,8 +196,9 @@ text). It also admits it on WebFetch by content, on Read for an `.xml` file over
 `<section>`, …) stays text. An HTML or XHTML page (`<html>`, `<head>` or `<body>` first, with or
 without a prolog) goes to the HTML engine.
 
-**Engine admission on Bash.** slim compresses JSON, JSONL and delimited-table output whatever the
-command. It treats HTML as a page only when the command fetches one. A fetch is `curl`, `wget`,
+**Engine admission on Bash.** slim compresses JSON and JSONL output whatever the command, and a
+delimited table from any command but a plain read of source files (`cat a.rs`, `sed -n '1,90p' a.rs`;
+`SOURCE_CMD` in `delivery/channels.cjs`). It treats HTML as a page only when the command fetches one. A fetch is `curl`, `wget`,
 `http`, `https`, `xh` or `lynx` as the command word of a pipeline segment
 (`cat src/http/page.html` is not a fetch). Other HTML is plain text, so slim never strips theme
 source.
@@ -256,6 +257,18 @@ Read of the original.
   is how the model follows a `<<full=` handle, so it must see the bytes as they are.
 - A Read with `offset`, `limit` or `pages` (`windowed-read`), and every Read that the rules below do
   not admit (`read-guard`).
+- A Bash output of at most 32,768 B that the host shows inline and that was printed to be read line by
+  line, whatever `SLIM_PLAIN_BYTES` says: a diff (`git diff`, `git show`, `git log -p`; `plain-gate`), and a command
+  made only of file reads (`windowed-read`): `sed -n` prints of explicit line ranges
+  (`sed -n '1,380p;425,821p' a.rs`), and `cat` (also `cat -n`), `head` or `tail` (with a line count or
+  none) of source files. A source file is one whose name ends in a source or prose extension
+  (`SOURCE_EXT` in `delivery/channels.cjs`: `.rs`, `.ts`, `.liquid`, `.yml`, `.md`, …). `.txt`, `.html`,
+  `.svg`, `.sql`, a data or log file, `*.min.*`, `*-lock.*` and a name without an extension are not, and
+  one such name makes the whole `cat` an ordinary output. The reads may stand in one command, with `cd`
+  and an `echo` label beside them; a pipe, a redirect, `head -c`, `tail -f` or any other command makes it
+  an ordinary output. Content still decides first: JSON, JSONL, or a log from a log command goes to its
+  engine, from a line range too. So does a delimited table, unless every file in the command is a source
+  file: code rows with the same number of commas look like one.
 - A result that already carries a slim mark (`already-slim`).
 
 **Why `SLIM_PLAIN_BYTES` defaults to 65,536 B.** That value is about twice Bash's inline cap of
@@ -282,15 +295,27 @@ it is still over budget, slim keeps lines in this order: commit lines with their
 the tail. A big `git log -p` shows its commit list first, and a many-file diff shows its file list
 first. The output never exceeds the budget. A diff window that hid lines ends with a note naming the
 whole diff and how to read the hidden hunks:
-`slim: <N> of <M> diff lines hidden — the whole diff is <file>; Read it with offset/limit (line N there is line N of the diff) for the hidden hunks`.
+`slim: <N> of <M> diff lines hidden — the whole diff is <file>; Read it with offset/limit (line N there is line N of the diff) for the hidden hunks: <file> <hunks> (lines <from>–<to>), …`,
+with the count and the place of the hidden hunks per file. A word diff (`--word-diff`, `porcelain` too), a
+diff cut mid-hunk (`git diff | sed -n '60,900p'`) and one filtered of its `@@` lines
+(`git diff | grep '^[+-]'`; the note then gives the lines without a hunk count) are read the same way. Hidden file headers (a renamed, deleted or
+binary file) and commit lines are counted there too:
+`for the <N> hidden file header or commit lines (lines <from>–<to>)`. When only unchanged context
+(or an `index`/`---`/`+++` line) went, it says
+`slim: <N> of <M> diff lines hidden, no changed line among them — the whole diff is <file>`.
+A window over such file reads (`sed -n` line ranges; `cat`, `head` or `tail` of source files) ends with the
+page that is missing:
+`slim: <N> of <M> lines hidden — Read <file> with offset <K>, limit <N> for them, or print shorter ranges with sed -n`.
+A character window over them counts the lines it hid or cut (`lines hidden or cut`) and names `cut -c`
+for a long line.
 On WebFetch the fetch's `prompt` steers the window: when the head and tail would hide the lines that
 match its words (four characters or more, question words such as `what` or `page` left out, a word on
 more than a quarter of the lines ignored), slim keeps a short head, the run of lines with the most
 matches (at most half the budget) and a tail in what is left, one marker per hidden stretch. A prompt
 with no match leaves the head-and-tail window as it was.
-The budgets are 4,096 B for a Bash output the host saved to a file (a diff there gets the room the
-host still shows inline: its limit less 2,048 B and the stderr, 27,952 B by default), 8,192 B for
-Grep, and 12,288 B otherwise. slim never windows MCP results.
+The budgets are 4,096 B for a Bash output the host saved to a file, the room the
+host still shows inline for a diff, `sed -n` line ranges or `cat`, `head` or `tail` of source files, saved
+or not (its limit less 2,048 B and the stderr, at most 32,768 B; 27,952 B by default), 8,192 B for Grep, and 12,288 B otherwise. slim never windows MCP results.
 
 Without slim, the model would see a smaller view in three cases:
 
@@ -958,7 +983,7 @@ from the host through the module's spawn. The module reads the host's `bashOutpu
 | `SLIM_PROMPT` | `1` | `0` turns the prompt channel off: a typed or bridge prompt is never rewritten. |
 | `SLIM_SPILL_GUARD` | `1` | `0` turns the spill-read guard's deny off; access lines are still written at `SLIM_DEBUG` 1 or 2. |
 | `SLIM_IMAGE_READ_MAX` | `153600` | Size in bytes above which a model's Read of a PNG, JPEG, GIF or WebP is denied with a pointer to `mcp__slim__view`; `0` turns the deny off. A whole number, floored at 153,600 (the size view leaves an image as it is, so view's own `Read <path>` always passes); anything else → the default. |
-| `SLIM_PLAIN_BYTES` | `65536` | Size above which plain text (code, diffs, test output, prose) is windowed to head and tail; below it plain text passes byte-identical. A Bash output the host saved to a file is windowed whatever this says. A whole number, floored at 8,192; anything else → the default. |
+| `SLIM_PLAIN_BYTES` | `65536` | Size above which plain text (code, diffs, test output, prose) is windowed to head and tail; below it plain text passes byte-identical. Whatever this says, a Bash output the host saved to a file is windowed, and a diff, `sed -n` line ranges, or `cat`, `head` or `tail` of source files, of at most 32,768 B that the host shows inline pass whole. A whole number, floored at 8,192; anything else → the default. |
 | `SLIM_DIR` | system temp dir | Spill root, an absolute path (a leading `~/` is expanded to the home dir; any other relative value falls back to the system temp dir): originals, rows files, id maps and the report log `slim-debug.log`. A handle is trusted only there, in the prompt dir and in this session's host `tool-results/`. |
 | `SLIM_TTL` | `24` | Hours a spill file lives before the sweep removes it; `0` stops the sweep. Only slim's names in the spill root are pruned; the prompt dir is never swept by age. |
 | `SLIM_DEBUG` | off | `1` (or `true`/`yes`/`on`) writes one report line per call slim handles, on every channel, and the spill access lines; `2` adds the module's stand-downs (`size-gate`, `already-slim`, `plain-gate`, `read-guard`, …), prose-only prompts and the attachment probe. Error, lookup and view lines are written at every level. |

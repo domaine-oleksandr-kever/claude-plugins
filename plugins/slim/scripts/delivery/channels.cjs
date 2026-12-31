@@ -31,6 +31,22 @@ const LINT_CMD = /(?:^|[;&|(`]|\$\()\s*(?:(?:npx|pnpx|bunx|yarn|pnpm(?:\s+exec)?
 // in the pipeline, never `-exec`, `xargs` or a later `&& cat`, and no earlier segment starts with
 // echo/printf/cat/grep/wc/head/tail (`echo x; find .`); a `$(…)` capture prints nothing and passes.
 const LIST_CMD = /^(?![\s\S]*?(?:^|&&|\|\||[;\n]|(?<!\$)\()\s*(?:echo|printf|cat|grep|wc|head|tail)(?=\s|$)(?:[^;&|\n(]|>&|\|(?!\|)|\$\()*(?:;|&&|\|\||\n))[\s\S]*?(?:^|&&|\|\||[;\n(`]|\$\()\s*(?:find|fd|fdfind|ls|tree|git(?:\s+-C\s+\S+)?\s+ls-files|rg\s(?:[^;&|\n]*\s)?--files)(?=\s|$)(?![^;&|\n]*\s-(?:exec|execdir|ok|okdir)\s)(?:[^;&|\n]|>&)*(?:\|\s*(?:sort|uniq|head|tail|grep)(?=\s|$)(?:[^;&|\n]|>&)*)*[)`]?\s*$/;
+// A command made only of reads of files: `sed -n` prints of explicit line ranges, and `cat`, `head` or
+// `tail` of files whose every name ends in a source or prose extension. `cd` and a literal `echo` (a label
+// between two reads) may stand beside them. A pipe, a redirect or any other command is not one.
+const SHELL_WORD = /(?:'[^']*'|"(?:[^"`$]|\$(?!\())*"|\\.|[^\s;&|<>()`'"\\])+/.source;
+const SED_RANGES = /\d+(?:,(?:\d+|\$))?p(?:\s*;\s*\d+(?:,(?:\d+|\$))?p)*;?/.source;
+const rangeStep = (file) => `sed[ \\t]+-n[ \\t]+(?:-e[ \\t]+)?(?:'\\s*${SED_RANGES}\\s*'|"\\s*${SED_RANGES}\\s*"|\\d+(?:,\\d+)?p)(?:[ \\t]+${file})+`;
+// An allow-list: a data, generated or unknown name keeps the small window.
+const SOURCE_EXT = 'rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|py|rb|go|java|kt|kts|swift|c|h|cc|cpp|hpp|m|mm|cs|php|sh|bash|zsh|ps1|graphql|gql|css|scss|less|liquid|vue|svelte|astro|toml|yml|yaml|md|mdx|rst|adoc';
+const SOURCE_FILE = `(?!-)${SHELL_WORD}(?<=(?<!\\.min|-lock)\\.(?:${SOURCE_EXT})['"]?)`;
+const FILE_STEP = `(?:cat(?:[ \\t]+-n)?|(?:head|tail)(?:[ \\t]+(?:-n[ \\t]*\\+?\\d+|-\\d+))?)(?:[ \\t]+${SOURCE_FILE})+`;
+const QUIET_STEP = `(?:cd|echo)(?:[ \\t]+${SHELL_WORD})*`;
+const STEP_SEP = '[ \\t]*(?:;|&&|\\n)\\s*';
+const readCmd = (step) => new RegExp(`^\\s*(?:${QUIET_STEP}${STEP_SEP})*${step}(?:${STEP_SEP}(?:${QUIET_STEP}|${step}))*[;\\s]*$`);
+const RANGE_CMD = readCmd(`(?:${rangeStep(`(?!-)${SHELL_WORD}`)}|${FILE_STEP})`);
+// A RANGE_CMD whose every file, the `sed -n` ones too, has a source name.
+const SOURCE_CMD = readCmd(`(?:${rangeStep(SOURCE_FILE)}|${FILE_STEP})`);
 const OWN_CLI = /\b(?:json-slim|log-slim|slim|figma-node-slim|adf-to-md|mcp-slim)\.cjs\b/;
 const SOURCE_JSON_DIR = /(?:^|\/)(?:config|templates|locales|sections|blocks|snippets|layout)\/[^/]+\.json$/i;
 const SOURCE_JSON_BASE = /^(?:package(?:-lock)?|tsconfig[\w.-]*|composer|jsconfig|\.?[\w-]*rc)\.json$|\.schema\.json$/i;
@@ -46,8 +62,8 @@ const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const commandWords = (cmd) => String(cmd || '').split(/[\s'"|;&<>()=]+/).filter(Boolean);
 
 // The engine a channel lets run on a sniffed payload: html and xml need a command that fetches, log
-// one that reads a log, lint a linter, listing a command that lists paths; a browser snapshot is
-// MCP's only; everything a channel does not admit is treated as plain text. A Figma REST nodes
+// one that reads a log, lint a linter, listing a command that lists paths, csv any command but a plain
+// read of source files; a browser snapshot is MCP's only; everything a channel does not admit is treated as plain text. A Figma REST nodes
 // response goes wherever JSON goes. MCP: null = not compressed (plain text, guarded text, HTML).
 // `command` is the Bash command, or the file path on Read (lint only in a .log/.jsonl/.ndjson file).
 function admit(channel, engine, command) {
@@ -60,6 +76,8 @@ function admit(channel, engine, command) {
       if (engine === 'html' || engine === 'xml') return FETCH_CMD.test(command) ? engine : 'text';
       if (engine === 'log') return LOG_CMD.test(command) && !FILTER_CMD.test(command) ? 'log' : 'text';
       if (engine === 'a11y') return 'text';
+      // Source rows that share a comma count look like a table; JSON and JSONL parse, so they need no name.
+      if (engine === 'csv') return SOURCE_CMD.test(command) ? 'text' : 'csv';
       if (engine === 'lint') return LINT_CMD.test(command) ? 'lint' : 'text';
       if (engine === 'listing') return LIST_CMD.test(command) ? 'listing' : 'text';
       return engine;
@@ -196,7 +214,7 @@ function extract(channel, rec, input) {
 }
 
 module.exports = {
-  GATES, LOG_GATE, LINT_GATE, LIST_GATE, EGRESS, bashEgress, WINDOW, CHANNELS, FETCH_CMD, LOG_CMD, FILTER_CMD, LINT_CMD, LIST_CMD, OWN_CLI,
+  GATES, LOG_GATE, LINT_GATE, LIST_GATE, EGRESS, bashEgress, WINDOW, CHANNELS, FETCH_CMD, LOG_CMD, FILTER_CMD, LINT_CMD, LIST_CMD, RANGE_CMD, SOURCE_CMD, OWN_CLI,
   READ_LOG_EXT, READ_DATA_EXT, READ_XML_EXT,
   isSourceJson, commandWords, admit, structuredGate, plainGate, bashSeen, extract, numberedBody, attachmentPath,
 };
