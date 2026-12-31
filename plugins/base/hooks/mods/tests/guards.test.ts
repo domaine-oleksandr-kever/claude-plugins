@@ -91,6 +91,27 @@ describe('Bash guards (tool.call)', () => {
     expect(await eventsOf($, 'guard')).toEqual([])
   })
 
+  t('the script sees no heredoc body when nothing in the command can run it, and the whole command otherwise', async ($, on) => {
+    const { calls } = world(on, { run: () => ran(0) })
+    const seen = () => calls.runs.map(r => JSON.parse(r.init?.stdin ?? '').tool_input.command)
+    await bash($, "cat >> glossary.md <<'EOF'\n| git push --force-with-lease / --no-verify | latin |\nEOF")
+    expect(calls.runs.length).toBe(0)
+    await bash($, "cat > n.md <<'EOF'\ngit push --no-verify\nEOF\ngit commit -m x")
+    expect(seen()).toEqual(["cat > n.md <<'EOF'\ngit commit -m x"])
+    const note = "cat > x.md <<'EOF'\ngit push --no-verify\nEOF\n"
+    const code = ["bash <<'EOF'\ngit push --no-verify\nEOF", "cat > x <<'EOF'\ngit push --no-verify\nEOF\nbash x", `${note}{ cat x.md; } > run; bash run`,
+      `${note}some-tool`, `${note}cp x.md tests/run.sh`, `${note}f() { :; }`, "cat <<-'EOF' > d.py\n\t#!/bin/sh\n\tgit push --no-verify\n\tEOF"]
+    for (const cmd of code) await bash($, cmd)
+    expect(seen().splice(1)).toEqual(code)
+    calls.runs.length = 0
+    await bash($, `${note}git add x.md && SHA=$(git log -1 --format=%h) && git log -3 | awk '{print $1}'; bash tests/run.sh`)
+    expect(seen()[0]).toStartWith("cat > x.md <<'EOF'\ngit add x.md && SHA=")
+    await bash($, 'cat <<EOF\ngit am\n$(git push --no-verify)\nEOF')
+    expect(seen()[1]).toBe('cat <<EOF\n$(git push --no-verify)\n')
+    await bash($, 'git commit -m "a\n\nnever -n" --no-verify')
+    expect(seen()[2]).toBe('git commit -m "a\n\nnever -n" --no-verify\ngit commit -m x --no-verify')
+  })
+
   t('exit 2 → denied with the script\'s stderr; one guard line; the tool never runs', async ($, on) => {
     const { calls } = world(on, { run: () => ran(2, '', `${NV_DENY}\n`) })
     expect(await bash($, 'git commit --no-verify -m x')).toEqual({ deny: NV_DENY })

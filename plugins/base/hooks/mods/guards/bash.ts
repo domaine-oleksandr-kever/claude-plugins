@@ -1,7 +1,8 @@
 // The two Bash guards in one tool.call hook: no AI attribution in a commit message of a Domaine repo
 // (the matcher pure, in attribution.ts; the repo decision conventions.cjs's, read off its core marker)
 // and no git-hooks bypass (delegated to hooks/no-verify-bypass.sh, whose heuristics
-// tests/no-verify-bypass-matrix.sh pins row by row). Each deny writes one `guard` event.
+// tests/no-verify-bypass-matrix.sh pins row by row; it reads the command without its heredoc bodies when nothing in it can run them).
+// Each deny writes one `guard` event.
 import { atom, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { BaseEvent } from '../../../types'
@@ -9,6 +10,7 @@ import { logLine, markerPaths, pushEvent } from '../events.ts'
 import type { Disk } from '../events.ts'
 import { buildHookRun } from '../node-hook.ts'
 import { ATTRIBUTION_DENY, carriesAttribution } from './attribution.ts'
+import { withoutDataBodies } from './heredoc.ts'
 
 /** Every block of the script sits behind one of these words; a command naming none never spawns it. */
 const GIT_WORD = /git|commit|push|merge|pull|\sam/
@@ -57,7 +59,11 @@ async function domaineRepo($: $): Promise<boolean> {
 }
 
 /** The script's deny reason (exit 2, its stderr), else null; a spawn that fails or times out lets the call run. */
-async function noVerifyDeny($: $, command: string): Promise<string | null> {
+async function noVerifyDeny($: $, raw: string): Promise<string | null> {
+  let command = raw
+  try {
+    command = withoutDataBodies(raw)
+  } catch {}
   if (!GIT_WORD.test(command)) return null
   const { argv, init } = buildHookRun(
     'bash',

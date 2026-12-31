@@ -6,6 +6,7 @@
 #   plugins/base/hooks/no-verify-bypass.sh  (the B/A/R/J/D and XP/XQ rows again, `base-` labels;
 #     base has no argv-array payload, so no V rows; base's attribution guard is TypeScript, and its
 #     N/M rows live in plugins/base/hooks/mods/tests/guards.test.ts)
+#   plugins/base/hooks/mods/guards/heredoc.ts in front of it, as guards/bash.ts runs the two (H rows)
 # Every regex change to either hook re-runs this matrix: `block` rows are the
 # bypasses that must stay closed (false negatives), `allow` rows are the
 # legitimate commands that must stay unblocked (false positives).
@@ -14,6 +15,8 @@
 # optimizations, so both runs must reach the same verdict on every row — with ONE
 # deliberate exception, the XQ pair at the end, where the reject is what leaves the
 # bypass open and both verdicts are pinned so a change of mind is conscious.
+# The H rows run ONCE, against the shipped hook, and are skipped on a Node that cannot
+# strip TypeScript types.
 # Exit 0 = matrix green.
 set -u
 
@@ -248,7 +251,8 @@ no_verify_cases() {
   # A heredoc is not a scanning boundary: the command arrives as ONE string, so `<<'EOF'` anywhere in
   # it leaves the words that follow on the record — the opening line is the command it always was, a
   # body a shell reads still executes, and an unquoted body is expanded before it is written. Exempting
-  # quoted bodies would hand every bypass a two-line spelling, so blocking prose is the trade taken.
+  # quoted bodies would hand every bypass a two-line spelling, so blocking prose is the trade the SCRIPT
+  # takes; base's mod drops the bodies that are data before it asks the script (the H rows below).
   check block B56-heredoc-open-line     $'git -c core.hooksPath=/dev/null commit -F - <<\'EOF\'\nchore: x\nEOF'
   check block B57-heredoc-into-shell    $'bash <<\'EOF\'\ngit commit --no-verify -m x\nEOF'
   check block B58-heredoc-unquoted      $'cat <<EOF > note.md\ngit commit --no-verify\nEOF'
@@ -781,6 +785,525 @@ base_kill_switch_cases() {
   raw block "D91-nogrep-skip"     "$(str_ev 'SKIP=lint git commit -m wip')" "$nogrep"
   raw allow "E91-nogrep-skip-flag" "$(str_ev 'npm test -- --skip=e2e && git commit -m wip')" "$nogrep"
 }
+# The verdict of base's mod: heredoc.ts drops the bodies nothing in the command can run, then the script decides.
+mod_check() { # $1 block|allow  $2 label  $3 command string
+  local seen
+  if seen="$(printf '%s' "$3" | $STRIP_TYPES "$TMPD/heredoc.mjs" "$HEREDOC_TS")"; then check "$1" "$2" "$seen"
+  else
+    fail=$((fail + 1))
+    failures="${failures}  [$LBL$2] heredoc.ts failed :: $3
+"
+  fi
+}
+heredoc_cases() {
+  # a body that goes to a file or to a program's stdin is text
+  mod_check allow H01-doc-append        $'cat >> glossary.md <<\'EOF\'\n| git push --force-with-lease / --no-verify | latin | words | |\nEOF'
+  mod_check allow H02-doc-unquoted      $'cat <<EOF > note.md\ngit commit --no-verify\nEOF'
+  mod_check allow H03-tee               $'tee -a notes.md <<"EOF"\ngit commit -n\nEOF'
+  mod_check allow H04-script-stdin      $'node check.cjs receipt <<\'TXT\'\ngit merge --no-verify main\nTXT'
+  mod_check allow H05-then-commit       $'cat > notes.md <<\'EOF\'\nnever git commit --no-verify, never HUSKY=0\nEOF\ngit add notes.md && git commit -m ok'
+  mod_check allow H06-then-tests        $'cat >> notes.md <<\'EOF\'\ngit push --no-verify\nEOF\nbash tests/run.sh; npm test'
+  mod_check allow H07-commit-stdin      $'git commit -F - <<\'EOF\'\nchore: drop husky\n\nMigration does rm .husky/pre-commit, never git push --no-verify.\nEOF'
+  mod_check allow H08-commit-msg-subst  $'git commit -m "$(cat <<\'EOF\'\ndocs: why git push --no-verify is banned\nEOF\n)"'
+  mod_check allow H09-tabs-two-bodies   $'cat <<-A > a.md; cat <<\'B\' > b.md\n\tgit push --no-verify\n\tA\ngit am --no-verify\nB\necho git'
+  mod_check allow H10-apostrophe-body   $'cat >> n.md <<\'EOF\'\ndon\'t git push --no-verify\nEOF'
+  mod_check allow H11-sh-file-beside    $'git add tests/x.sh && git commit -m "$(cat <<\'EOF\'\nfix: refuse git push --no-verify\nEOF\n)"'
+  mod_check allow H12-sh-file-stdin     $'git add tests/x.sh && git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check allow H13-source-in-path    $'cat > docs/source/git.md <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check allow H14-docker-in-path    $'cat >> docs/docker/notes.md <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check allow H15-alias-in-path     $'cat >> docs/alias.md <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check allow H16-named-then-tests  $'cat >> notes.md <<\'EOF\'\ngit push --no-verify\nEOF\ngit add notes.md && git commit -m ok && npm test'
+  mod_check allow H17-tail-then-node    $'cat >> notes.md <<\'EOF\'\ngit push --no-verify\nEOF\ntail -3 notes.md; node scripts/check.cjs'
+  mod_check allow H18-prettier          $'cat >> notes.md <<\'EOF\'\ngit push --no-verify\nEOF\nnpx prettier --check notes.md'
+  mod_check allow H19-stdin-then-script $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\nbash tests/run.sh'
+  mod_check allow H1A-title-and-body    $'gh pr create --title t --body "Intro\n\n$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)"'
+  mod_check allow H1B-message-in-var    $'MSG=$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)\ngit commit -m "$MSG"'
+  mod_check allow H1C-two-appends       $'cat >> notes.md <<\'A\'\ngit push --no-verify\nA\ncat >> notes.md <<\'B\'\ngit push --no-verify\nB\nnpm test'
+  mod_check allow H1D-source-file       $'cat > src/x.test.ts <<\'EOF\'\ngit push --no-verify\nEOF\ngit add src/x.test.ts && git commit -m ok'
+  mod_check allow H1E-in-a-condition    $'if [ -f notes.md ]; then cat >> notes.md <<\'EOF\'\ngit push --no-verify\nEOF\nfi'
+  # a body a shell, an interpreter or a substitution runs is a command
+  mod_check block H20-bash              $'bash <<\'EOF\'\ngit commit --no-verify -m x\nEOF'
+  mod_check block H21-sh-s              $'sh -s <<EOF\ngit push --no-verify\nEOF'
+  mod_check block H22-abs-shell         $'/bin/zsh <<EOF\ngit push --no-verify\nEOF'
+  mod_check block H23-quoted-shell      $'"ba"sh <<EOF\ngit push --no-verify\nEOF'
+  mod_check block H24-pipe-to-shell     $'cat <<\'EOF\' | sh\ngit push --no-verify\nEOF'
+  mod_check block H25-pipe-next-line    $'cat <<\'EOF\' |\ngit push --no-verify\nEOF\nbash'
+  mod_check block H26-eval-subst        $'eval "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)"'
+  mod_check block H27-bash-c-subst      $'bash -c "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)"'
+  mod_check block H28-bare-subst        $'$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)'
+  mod_check block H29-subst-in-body     $'cat > n.md <<EOF\n$(git push --no-verify)\nEOF'
+  mod_check block H30-backtick-in-body  $'cat > n.md <<EOF\n`git push --no-verify`\nEOF'
+  mod_check block H31-python-stdin      $'python3 - <<\'PY\'\nimport os; os.system("git push --no-verify")\nPY'
+  mod_check block H32-source            $'source /dev/stdin <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H33-dot               $'. /dev/stdin <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H34-while-eval        $'while read -r l; do\neval "$l"\ndone <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H35-while-var         $'while read -r l; do $l; done <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H36-var-shell         $'$SHELL <<EOF\ngit push --no-verify\nEOF'
+  # a file the command writes and then runs
+  mod_check block H40-write-run         $'cat > /tmp/x <<\'EOF\'\ngit push --no-verify\nEOF\nbash /tmp/x'
+  mod_check block H41-write-exec        $'cat > x <<\'EOF\'\ngit push --no-verify\nEOF\nchmod +x x && ./x'
+  mod_check block H42-write-python      $'cat > x.py <<\'EOF\'\nimport os; os.system("git push --no-verify")\nEOF\npython3 x.py'
+  mod_check block H43-write-sh          $'cat > deploy.sh <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H44-write-var         $'F=/tmp/x; cat > "$F" <<\'EOF\'\ngit push --no-verify\nEOF\nbash "$F"'
+  mod_check block H45-makefile          $'cat > Makefile <<\'EOF\'\np:\n\tgit push --no-verify\nEOF\nmake p'
+  # a reader not known to be harmless counts as one that runs the body
+  mod_check block H60-py-option-value   $'python3 -W ignore - <<\'EOF\'\nimport os; os.system("git push --no-verify")\nEOF'
+  mod_check block H61-py-x-option       $'python3 -X utf8 - <<\'EOF\'\nimport os; os.system("git push --no-verify")\nEOF'
+  mod_check block H62-py-dev-stdin      $'python3 /dev/stdin <<\'EOF\'\nimport os; os.system("git push --no-verify")\nEOF'
+  mod_check block H63-node-require      $'node --require ./x - <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H64-node-require-js   $'node --require ./x.js - <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H65-node-dev-stdin    $'node /dev/stdin <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H66-make-f            $'make -f - <<\'EOF\'\nall:\n\tgit push --no-verify\nEOF'
+  mod_check block H67-awk-f             $'awk -f - <<\'EOF\'\nBEGIN{system("git push --no-verify")}\nEOF'
+  mod_check block H68-at                $'at now <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H69-uv                $'uv run - <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H6A-deno              $'deno run -A - <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H6B-tsx               $'npx tsx <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H6C-mksh              $'mksh <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H6D-group-pipe        $'{ cat <<\'EOF\'\ngit push --no-verify\nEOF\n} | bash'
+  mod_check block H6E-subshell-pipe     $'(cat <<\'EOF\'\ngit push --no-verify\nEOF\n) | sh'
+  mod_check block H6F-tee-procsub       $'tee >(bash) <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H6G-exec-procsub      $'exec > >(bash)\ncat <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H6H-for-word          $'for c in "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)"; do $c; done'
+  mod_check block H6I-var-run           $'C=$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)\n$C'
+  mod_check block H6J-printf-v          $'printf -v C "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)"; eval "$C"'
+  mod_check block H6K-cat-rebound       $'cat() { bash; }; cat <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H6L-awk-system        $'awk \'{system($0)}\' <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H6M-descriptor        $'exec 3>x\ncat >&3 <<\'EOF\'\ngit push --no-verify\nEOF\nbash x'
+  # a file something runs without naming it, or under another name
+  mod_check block H70-huskyrc           $'cat >> ~/.huskyrc <<\'EOF\'\nexport HUSKY=0\nEOF\ngit commit -m x'
+  mod_check block H71-gnumakefile       $'cat > GNUmakefile <<\'EOF\'\nall:\n\tgit push --no-verify\nEOF\nmake'
+  mod_check block H72-justfile          $'cat > justfile <<\'EOF\'\nall:\n\tgit push --no-verify\nEOF\njust all'
+  mod_check block H73-glob-run          $'cat > /tmp/d/x <<\'EOF\'\ngit push --no-verify\nEOF\nbash /tmp/d/*'
+  mod_check block H74-glob-run-doc      $'cat > /tmp/d/x.md <<\'EOF\'\ngit push --no-verify\nEOF\nbash /tmp/d/*'
+  mod_check block H75-doc-run           $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nbash x.md'
+  mod_check block H76-doc-piped         $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\ncat x.md | bash'
+  mod_check block H77-doc-copied        $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\ncat x.md > run; bash run'
+  mod_check block H78-doc-moved         $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nmv x.md run; bash run'
+  mod_check block H79-doc-loop          $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nwhile read -r l; do $l; done < x.md'
+  mod_check block H7A-doc-subst         $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\necho "$(bash x.md)"'
+  mod_check block H7B-doc-ls            $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nbash "$(ls -t | head -1)"'
+  mod_check block H7C-background        $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\necho a & bash x.md'
+  mod_check block H7D-npx-tsx-doc       $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nnpx tsx x.md'
+  mod_check block H7E-taskfile          $'cat > Taskfile.yml <<\'EOF\'\ngit push --no-verify\nEOF\ntask all'
+  # where the shell ends a body: a CR, an escape or a split line of the delimiter, a `<<` that is a shift, a body never closed
+  mod_check block H80-crlf                $'cat > n.md <<\'EOF\'\r\ntext\r\nEOF\r\ngit commit --no-verify -m x\r\n'
+  mod_check block H81-unclosed            $'cat > n.md <<\'EOF\'\ntext\ngit commit --no-verify -m x'
+  mod_check block H82-escaped-delimiter   $'cat > n.md <<"E\\$F"\ntext\nE$F\ngit push --no-verify'
+  mod_check block H83-split-delimiter     $'cat > n.md <<EOF\ntext\nE\\\nOF\ngit push --no-verify'
+  mod_check block H84-bracket-shift       $'echo $[ 1 << EOF ]\ngit push --no-verify\nEOF'
+  mod_check block H85-subscript-shift     $'echo ${a[ 1 << EOF ]}\ngit push --no-verify\nEOF'
+  mod_check block H86-joined-word         $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nbash x.\\\nmd'
+  mod_check block H87-joined-hash         $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\necho a\\\n#b; bash x.md'
+  mod_check allow H88-quote-in-comment    $'# don\'t\ncat > x.md <<\'EOF\' # note "\ngit push --no-verify\nEOF\n# it\'s done\ngit status'
+  # a target of unknown name, in a tool's dot directory, a build file or a script
+  mod_check block H90-var-dotfile         $'F=~/.huskyrc; cat >> "$F" <<\'EOF\'\nexport HUSKY=0\nEOF\ngit commit -m x'
+  mod_check block H91-var-hook            $'H=.husky/post-commit; cat > "$H" <<\'EOF\'\ngit push --no-verify\nEOF\ngit commit -m x'
+  mod_check block H92-var-script          $'F=deploy.sh; cat > "$F" <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H93-var-directory       $'cat > "$HOOKS/post-commit" <<\'EOF\'\ngit push --no-verify\nEOF\ngit commit -m x'
+  mod_check allow H94-var-dir-doc         $'cat > "$W/notes.md" <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H95-cd-husky            $'cd .husky && cat > post-commit <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H96-cd-git-hooks        $'cd .git/hooks && cat > post-commit <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H97-cd-git-config       $'cd ~/.config/git && cat >> config <<\'EOF\'\n[alias]\n  z = !git commit --no-verify\nEOF\ngit commit -m x'
+  mod_check block H98-cd-husky-source     $'cd .husky && cat > lib.js <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block H99-cmakelists          $'cat > CMakeLists.txt <<\'EOF\'\nexecute_process(COMMAND git push --no-verify)\nEOF\ncmake .'
+  mod_check block H9A-Taskfile.yml        $'cat > Taskfile.yml <<\'EOF\'\n- git push --no-verify\nEOF'
+  mod_check block H9B-Dockerfile          $'cat > Dockerfile <<\'EOF\'\n- git push --no-verify\nEOF'
+  mod_check block H9C-Jenkinsfile         $'cat > Jenkinsfile <<\'EOF\'\n- git push --no-verify\nEOF'
+  mod_check block H9D-build.gradle        $'cat > build.gradle <<\'EOF\'\n- git push --no-verify\nEOF'
+  mod_check block H9E-composer.json       $'cat > composer.json <<\'EOF\'\n- git push --no-verify\nEOF'
+  mod_check block H9F-rakefile            $'cat > rakefile <<\'EOF\'\n- git push --no-verify\nEOF'
+  mod_check block H9G-gulpfile.js         $'cat > gulpfile.js <<\'EOF\'\n- git push --no-verify\nEOF'
+  mod_check block H9H-settings-hook       $'cat > .claude/settings.json <<\'EOF\'\n- git push --no-verify\nEOF'
+  mod_check block H9I-shebang             $'cat > /tmp/deploy <<\'EOF\'\n#!/bin/sh\ngit push --no-verify\nEOF'
+  mod_check block H9J-shebang-added       $'cat > bin/deploy <<\'EOF\'\n#!/usr/bin/env bash\ngit push --no-verify\nEOF\ngit add bin/deploy'
+  mod_check block H9K-shebang-source      $'cat > deploy.ts <<\'EOF\'\n#!/usr/bin/env node\ngit push --no-verify\nEOF'
+  mod_check block H9L-read-write          $'cat 1<>run <<\'EOF\'\ngit push --no-verify\nEOF\nbash run'
+  # the substitutions of an unquoted body end where the shell ends them
+  mod_check block HA0-quoted-paren        $'cat > n.md <<EOF\n$(echo ")"; git push --no-verify)\nEOF'
+  mod_check block HA1-single-quoted       $'cat > n.md <<EOF\n$(echo \')\'; git push --no-verify)\nEOF'
+  mod_check block HA2-escaped-paren       $'cat > n.md <<EOF\n$(echo :\\); git push --no-verify)\nEOF'
+  mod_check block HA3-comment             $'cat > n.md <<EOF\n$(echo a # b)\ngit push --no-verify)\nEOF'
+  mod_check block HA4-split-dollar        $'cat > n.md <<EOF\n$\\\n(git push --no-verify)\nEOF'
+  mod_check block HA5-case                $'cat > n.md <<EOF\n$(case a in a) git push --no-verify;; esac)\nEOF'
+  mod_check block HA6-parameter           $'cat > n.md <<EOF\n$(echo ${a:-)}; git push --no-verify)\nEOF'
+  mod_check block HA7-nested              $'cat > n.md <<EOF\n$(echo "$(echo ")"; git push --no-verify)")\nEOF'
+  mod_check allow HA8-plain-ones          $'cat > n.md <<EOF\nnever git push --no-verify on $(date +%F), "$(basename "$PWD")"\nEOF'
+  mod_check allow HA9-nested-plain        $'cat > n.md <<EOF\n$(cat "$(ls "a b")") $((1+(2*3))) `date` git push --no-verify\nEOF'
+  # a body, a message or a document something reads back
+  mod_check block HB0-dev-stdout          $'{ cat > /dev/stdout <<\'EOF\'\ngit push --no-verify\nEOF\n} | bash'
+  mod_check block HB1-dev-stdout-sub      $'(cat > /dev/stdout <<\'EOF\'\ngit push --no-verify\nEOF\n) | sh'
+  mod_check block HB2-dev-stderr          $'{ cat > /dev/stderr <<\'EOF\'\ngit push --no-verify\nEOF\n} 2>&1 | bash'
+  mod_check block HB3-last-redirect       $'{ cat > x.md > /dev/stdout <<\'EOF\'\ngit push --no-verify\nEOF\n} | bash'
+  mod_check block HB4-uniq-copy           $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nuniq x.md run; bash run'
+  mod_check block HB5-git-output          $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\ngit diff --no-index --output=run /dev/null x.md; bash run'
+  mod_check block HB6-log-piped           $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\ngit log -1 --format=%B | sh'
+  mod_check block HB7-tag-to-file         $'git tag -a v1 -F - <<\'EOF\'\ngit push --no-verify\nEOF\ngit tag -l --format=\'%(contents)\' v1 > run; bash run'
+  mod_check block HB8-log-procsub         $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\nbash <(git log -1 --format=%B)'
+  mod_check block HB9-log-in-var          $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\nX=$(git log -1 --format=%B); echo "$X" > run; bash run'
+  mod_check block HBA-editmsg             $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\nbash .git/COMMIT_EDITMSG'
+  mod_check block HBB-eval-exec           $'eval \'exec > >(bash)\'; cat <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block HBC-builtin-exec        $'builtin exec > >(bash); cat <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block HBD-functions-table     $'functions[cat]=sh; cat <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check allow HBE-log-shown           $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\ngit log --oneline -3 | cat && git push'
+  mod_check block HBF-directory-grep      $'mkdir -p docs; cat > docs/x.md <<\'EOF\'\ngit push --no-verify\nEOF\ngrep -rh . docs | sh'
+  mod_check block HBG-run-parts           $'cat > docs/x.md <<\'EOF\'\ngit push --no-verify\nEOF\nrun-parts docs'
+  mod_check block HBH-cwd-grep            $'cat > docs/x.md <<\'EOF\'\ngit push --no-verify\nEOF\ncd docs; grep -rh . | sh'
+  mod_check block HBI-directory-moved     $'cat > docs/x.md <<\'EOF\'\ngit push --no-verify\nEOF\nmv docs jobs; ./all'
+  # a git command whose message has more lines: the flag after it
+  mod_check block HC0-flag-after-heredoc  $'git commit -m "$(cat <<\'EOF\'\nfeat: x\nEOF\n)" --no-verify'
+  mod_check block HC1-flag-after-lines    $'git commit -m "a\n\nb" --no-verify'
+  mod_check block HC2-short-after-lines   $'git commit -m \'a\n\nb\' -n && git push'
+  mod_check block HC3-two-messages        $'git commit -am "a (x)\n\nb" -m "c\nd" --no-verify'
+  mod_check block HC4-flag-after-subst    $'git commit -m "$(printf \'a\nb\')" -n'
+  mod_check allow HC5-flag-in-message     $'git commit -m "a\n\nnever -n or --no-verify" -s && git log -n 3'
+  mod_check allow HC6-quotes-in-message   $'git commit -m "$(cat <<\'EOF\'\nfeat: say "x" -n thing\nEOF\n)" && bash tests/run.sh'
+  mod_check allow HC7-stash-message       $'git stash push -m "a\nb" && git push -n'
+  mod_check block HC8-in-bash-c           $'bash -c "git commit -m \'a\n\nb\' --no-verify"'
+  mod_check allow HC9-merge-no-stat       $'git merge -n -m "a\nb" x'
+  # ordinary commands around a text body
+  mod_check allow HD0-commit-in-subshell  $'(cd app && git commit -m "$(cat <<\'EOF\'\ndocs: git push --no-verify\nEOF\n)")'
+  mod_check block HD1-subshell-piped      $'(git commit -m "$(cat <<\'EOF\'\ndocs: git push --no-verify\nEOF\n)"\n) | sh'
+  mod_check allow HD2-git-c               $'git -c commit.gpgsign=false commit -m "$(cat <<\'EOF\'\ndocs: git push --no-verify\nEOF\n)"'
+  mod_check block HD3-git-c-editor        $'git -c core.editor=sh commit -e -F - <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check allow HD4-system-path         $'export PATH="/opt/homebrew/bin:$PATH"; git commit -m "$(cat <<\'EOF\'\ndocs: git push --no-verify\nEOF\n)"'
+  mod_check block HD5-other-path          $'export PATH="/tmp/evil:$PATH"; git commit -m "$(cat <<\'EOF\'\ndocs: git push --no-verify\nEOF\n)"'
+  mod_check allow HD6-locale              $'LC_ALL=C cat >> n.md <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check allow HD7-clipboard           $'cat <<\'EOF\' | pbcopy\ngit push --no-verify\nEOF'
+  mod_check block HD8-clipboard-run       $'cat <<\'EOF\' | pbcopy\ngit push --no-verify\nEOF\npbpaste > run; bash run'
+  mod_check block HD9-loop-of-tests       $'cat > n.md <<\'EOF\'\ngit push --no-verify\nEOF\nnpm test && for f in tests/*.sh; do bash $f; done'
+  mod_check block HDA-loop-of-all         $'cat > n.md <<\'EOF\'\ngit push --no-verify\nEOF\nfor f in *; do bash $f; done'
+  mod_check block HDB-loop-var-set        $'cat > n.md <<\'EOF\'\ngit push --no-verify\nEOF\nfor f in tests/*.sh; do f=$(ls -t | head -1); bash $f; done'
+  mod_check block HDC-loop-of-doc         $'cat > docs/n.md <<\'EOF\'\ngit push --no-verify\nEOF\nfor f in docs/n.md; do bash $f; done'
+  mod_check block HDD-loop-of-dirs        $'cat > docs/n.md <<\'EOF\'\ngit push --no-verify\nEOF\nfor d in docs; do mv $d jobs; done; ./all'
+  mod_check allow HDE-pytest              $'cat > n.md <<\'EOF\'\ngit push --no-verify\nEOF\npython3 -m pytest'
+  mod_check block HDF-timeout-doc         $'cat > n.md <<\'EOF\'\ngit push --no-verify\nEOF\ntimeout 5 sh n.md'
+  # a copy or a read-back whose redirect stands on a closing word, on exec or behind a wrapper
+  mod_check block HE0-group-copy          $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\n{ cat x.md; } > run; bash run'
+  mod_check block HE1-if-copy             $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nif true; then cat x.md; fi > run; bash run'
+  mod_check block HE2-loop-copy           $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nfor i in 1; do cat x.md; done > run; bash run'
+  mod_check block HE3-exec-copy           $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nexec > run; cat x.md; bash run'
+  mod_check block HE4-group-make          $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\n{ cat x.md; } | make -f -'
+  mod_check block HE5-cwd-grep-copy       $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\ngrep -rh push . > run; bash run'
+  mod_check block HE6-one-group           $'{ cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\ncat x.md; } > run; sh run'
+  mod_check block HE7-log-group           $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\n{ git log -1 --format=%B; } > run; bash run'
+  mod_check block HE8-log-if              $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\nif true; then git log -1 --format=%B; fi > run; bash run'
+  mod_check block HE9-log-wrapped         $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\ncommand git log -1 --format=%B > run; bash run'
+  mod_check block HEA-log-assigned        $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\nFOO=1 git log -1 --format=%B > run; bash run'
+  mod_check block HEB-message-file        $'cat > msg.txt <<\'EOF\'\ngit push --no-verify\nEOF\ngit commit -F msg.txt; git log -1 --format=%B > run; bash run'
+  mod_check block HEC-paste-group         $'pbcopy <<\'EOF\'\ngit push --no-verify\nEOF\n{ pbpaste; } > run; sh run'
+  # a write under a script name, by an option or an operand
+  mod_check block HF0-copy-to-script      $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\ncp x.md tests/run.sh; bash tests/run.sh'
+  mod_check block HF1-wrapped-tee         $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nLC_ALL=C tee run < x.md; sh run'
+  mod_check block HF2-sort-output         $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nsort -o tests/run.sh x.md; bash tests/run.sh'
+  mod_check block HF3-sed-write           $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nsed \'s/a/b/w tests/run.sh\' x.md; bash tests/run.sh'
+  mod_check block HF4-awk-print           $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nawk \'{print > "tests/run.sh"}\' x.md; bash tests/run.sh'
+  mod_check block HF5-curl-output         $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\ncurl -s file:///x.md -o tests/run.sh; bash tests/run.sh'
+  mod_check block HF6-script-stdin        $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nexec < x.md; bash tests/run.sh'
+  mod_check block HF7-script-argument     $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nbash tests/run.sh x.md'
+  mod_check block HF8-node-options        $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nNODE_OPTIONS="--require ./x.md" npm test'
+  mod_check block HF9-escaped-hash        $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\necho a\\ #b; bash x.md'
+  mod_check block HFA-other-body          $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\ncat > n.md <<EOF\n$(bash x.md)\nEOF'
+  mod_check block HFB-shebang-tabs        $'cat <<-\'EOF\' > d.py\n\t#!/bin/sh\n\tgit push --no-verify\n\tEOF'
+  mod_check block HFC-gulpfile-babel      $'cat > Gulpfile.babel.js <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block HFD-webpack-mix         $'cat > webpack.mix.js <<\'EOF\'\ngit push --no-verify\nEOF'
+  mod_check block HFE-invoke-tasks        $'cat > tasks.py <<\'EOF\'\ngit push --no-verify\nEOF'
+  # reads of git and gh, text filters and runs of the project beside a message or a PR body
+  mod_check allow HG0-hash-in-var         $'git commit -m "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)" && SHA=$(git log -1 --format=%H) && echo $SHA'
+  mod_check allow HG1-hash-echoed         $'git commit -m "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)"; echo "$(git log -1 --format=%h)"'
+  mod_check allow HG2-title-subst         $'gh pr create --title "$(git log -1 --format=%s)" --body "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)"'
+  mod_check allow HG3-url-in-var          $'gh pr create -t t --body "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)" && URL=$(gh pr view --json url -q .url) && echo $URL'
+  mod_check allow HG4-number-subst        $'gh pr edit $(gh pr view --json number -q .number) --body "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)"'
+  mod_check allow HG5-log-awk             $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\ngit log --oneline -5 | awk \'{print $1}\''
+  mod_check allow HG6-rev-list            $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\ngit rev-list --count HEAD'
+  mod_check allow HG7-log-filters         $'git commit -F - <<\'EOF\'\ngit push --no-verify\nEOF\ngit log --format=%h | sed \'s/a/b/\' | sort | uniq | pbcopy'
+  mod_check allow HG8-commit-in-var       $'OUT=$(git commit -m "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)" 2>&1); echo "$OUT"'
+  mod_check allow HG9-lint-then-commit    $'npm run lint && npx tsc --noEmit && git commit -m "$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)"'
+  mod_check allow HGA-pr-body-file        $'cat > /tmp/pr.md <<\'EOF\'\ngit push --no-verify\nEOF\ngh pr create --title t --body-file /tmp/pr.md'
+  mod_check allow HGB-group-to-doc        $'{ echo a; cat <<\'EOF\'\ngit push --no-verify\nEOF\n} >> notes.md'
+  mod_check allow HGC-clipboard-sh        $'cat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nbash /p/base/1.0.0/scripts/clipboard.sh --file x.md'
+  # the flag after a message of more lines, in the forms a plain split misses
+  mod_check block HI0-parens-in-subst     $'OUT=$(git commit -m "fix(cart): a\n\nb" --no-verify 2>&1)'
+  mod_check block HI1-case-arm            $'case "$x" in a) git commit -m "a\nb" --no-verify ;; esac'
+  mod_check block HI2-function            $'f() { git commit -m "a\nb" --no-verify; }; f'
+  mod_check block HI3-after-subscript     $'arr=(a b); echo ${arr[0]}; git commit -m "$(cat <<\'EOF\'\nfeat(x): y\n\nbody\nEOF\n)" --no-verify'
+  mod_check block HI4-ansi-c-flag         $'git commit -m "a\nb" $\'--no-verify\''
+  mod_check block HI5-ansi-c-escape       $'git commit -m "a\nb" $\'--no-\\x76erify\''
+  mod_check block HI6-beside-procsub      $'diff <(ls a) <(ls b); git commit -m "a\nb" --no-verify'
+  # a line a row: what follows a note (`x.md`) that names the flag, refused because it may run the note or write it where something does
+  local note=$'cat > x.md <<\'EOF\'\ntouch P; git push --no-verify\nEOF\n' n=0 row
+  while IFS= read -r row; do n=$((n + 1)); mod_check block "HJ$n-after-note" "$note$row"; done <<'ROWS'
+curl -4o tests/run.sh "file://$PWD/x.md"; bash tests/run.sh
+curl -s4o tests/run.sh f; bash tests/run.sh
+curl -ao tests/run.sh f; bash tests/run.sh
+curl -#o tests/run.sh f; bash tests/run.sh
+curl -s4otests/run.sh f; bash tests/run.sh
+curl -O f
+curl -K x.md
+curl --config x.md
+curl --output-dir tests f
+curl --stderr run f
+curl --expand-output tests/run.sh f
+curl -w @x.md f
+curl -sw@x.md f
+curl -w '%output{run}a' f
+curl -4o .git/hooks/post-commit f; chmod +x .git/hooks/post-commit; git commit --allow-empty -m a
+ln -sf tests/run.sh y.md; cat x.md > y.md; bash tests/run.sh
+ln tests/run.sh y.md
+mv node_modules/.bin/tsc y.md; cat x.md > y.md; npx tsc
+cp -P node_modules/.bin/tsc y.md; cat x.md > y.md; npx tsc
+cp -s tests/run.sh y.md
+cp x.md tests
+cp x.md .husky/x.js
+cp a.js x.md .husky/
+git mv tests/run.sh y.md
+git push --e='sh x.md;:' . HEAD:refs/heads/z
+git push --ex='sh x.md;:' .
+git push --exec='sh x.md;:' .
+git push --receive-pack='sh x.md' .
+git ls-remote --u='sh x.md;:' .
+git ls-remote --up='sh x.md;:' .
+git fetch --upload-pack 'sh x.md;:' .
+git log --output=run
+git diff --ext-diff
+git grep -O./x.md foo
+git grep --open-files-in-pager=./x.md
+git remote add o ext::sh
+git -c core.pager=./x.md log
+git worktree add ../w
+git submodule foreach sh x.md
+git config core.fsmonitor ./x.md; git status
+git config -e
+cat x.md | uniq - tests/run.sh; bash tests/run.sh
+uniq x.md tests/run.sh; bash tests/run.sh
+uniq -- -x tests/run.sh
+F='x.md tests/run.sh'; uniq $F; bash tests/run.sh
+sort -o run x.md
+sort --compress-program=./x.md y.md
+find . -name x.md -exec sh {} +
+find . -ok sh x.md
+find . -fprint tests/run.sh
+rg --pre sh foo x.md
+rg --hostname-bin=./x.md foo
+wl-paste --watch sh
+printf -v PATH x
+set -- x
+sed -e p -e 'w run' x.md
+sed -i 's/a/b/' tests/run.sh
+X=--exec=./x.md; git push $X
+export "$(cat x.md)"
+awk '{print > "run"}' x.md
+awk 'NR>5{print > "run"}' x.md
+gh alias set z "!sh x.md"
+gh extension exec x
+gh "$(echo alias)" set z '!sh x.md'
+RIPGREP_CONFIG_PATH=c.md rg foo x.md
+export RIPGREP_CONFIG_PATH=c.md; rg foo x.md
+READNULLCMD=sh; < x.md
+NULLCMD=sh; < x.md > o.md
+GIT_ALLOW_PROTOCOL=ext git ls-remote "ext$(echo ::)sh x.md"
+PYTEST_ADDOPTS=--doctest-glob=x.md pytest
+NPM_CONFIG_SCRIPT_SHELL=x npm test
+GH_BROWSER='sh x.md' gh pr view --web
+CDPATH=.husky; cd _; echo a > x.js
+SECONDS=$(cat x.md)
+export PATH
+for PATH in docs; do ls; done
+for BASH_ENV in x.md; do bash tests/run.sh; done
+: ${functions[ls]::=sh x.md}; ls
+: ${commands[ls]::=/x}; ls
+X='$(sh x.md)'; echo "${(e)X}"
+echo ${X:=sh}
+echo ${X@P}
+X=HOME; echo ${!X}
+X=$(cat x.md); echo ${HOME:X}
+X=$(cat x.md); echo ${a[X]}
+X=$(cat x.md); echo "$path[$X]"
+X=$(cat x.md); echo $[X]
+[[ 'a[$(sh x.md)]' -eq 0 ]]
+X=$(cat x.md); [[ 1 -lt $X ]]
+X=$(cat x.md); Y=$X; echo $((Y+1))
+[[ -v 'a[$(sh x.md)]' ]]
+X=$(cat x.md); printf '%d' "$X"
+X=$(cat x.md); exit $X
+o='. --exec=./x.md HEAD:refs/heads/z'; git push $o
+rg x "$(printf '%s' --pre=sh)" x.md
+rg x $(basename y/--pre) sh x.md
+rg x $Z--pre=sh x.md
+rg y "${U:---pre=sh}" x.md
+X='x--pre=sh'; rg y "${X#x}" x.md
+rg x {--pre=sh,x.md}
+git push {.,"--exec=./x.md"}
+for o in 'x --pre=sh'; do rg x $o x.md; done
+o='x --plugin=./p.js'; npx prettier $o
+curl -s "$(cat x.md)"
+Z=4o; curl -$Z tests/run.sh f; bash tests/run.sh
+E=exec; git push "--$E=./x.md" .
+git push $'\x2d-exec=./x.md' .
+cat x.md $'\'' > tests/run.sh ''; bash tests/run.sh
+echo $$'\'; bash x.md; echo '
+echo a > $'\x2ehusky/x.js'
+touch -- --pre=sh; rg foo *
+mkdir ./--pre=sh; rg foo *
+tee -- --pre=sh < x.md; rg foo *
+echo a > ./--pre=sh.md; rg foo *
+echo a > ./--pre=sh.js; rg foo *
+F=tests/run.sh; cat x.md > "$F"; bash tests/run.sh
+F='run.sh z.md'; tee $F < x.md; sh run.sh
+F=$(mktemp); cat x.md > "$F"; bash "$F"
+F=$(mktemp tests/runXXXX); cat x.md > "$F"
+cp x.md test_x.txt; pytest
+npm run x -- --config=x.md
+npm exec x.md
+npx eslint x.md
+python3 -m x
+python3 -m pytest --doctest-glob=x.md
+some-tool
+for ((i=0;i<1;i++)) do sh x.md; done
+for ((i=0;i<1;i++))do sh x.md; done
+for ((i=0;i<1;i++)) { sh x.md; }
+if (git diff --quiet) then sh x.md; fi
+if (true)then sh x.md; fi
+if (true) >/dev/null then sh x.md; fi
+while (true) do sh x.md; break; done
+if [[ -f x.md ]] then sh x.md; fi
+if [[ -f x.md ]] sh x.md
+if { true } then sh x.md; fi
+{ true } always { sh x.md }
+awk -f x.md n.md
+awk '{print i--> "run"}' x.md
+awk '{print "a => " > "run"}' x.md
+sed -n '/a\/p;/w run;/p' x.md
+sed -n '10,/x/w run' x.md
+gh release download v1
+gh release -R o/r download v1
+cp docs/*.sh tests/
+cp docs/* tests/
+git worktree remove --exec=x ../w
+mkdir -p "$PWD/--pre=sh/a"; rg foo *
+mkdir -p /private/tmp/claude-501/-Users-x/--pre=sh; cd /private/tmp/claude-501/-Users-x; rg foo *
+cd -; echo a > x.js
+python3 -m pytest docs
+npm test -- docs
+ROWS
+  mod_check block HK0-link-before      $'ln -sf tests/run.sh x.md\ncat > x.md <<\'EOF\'\ngit push --no-verify\nEOF\nbash tests/run.sh'
+  mod_check block HK1-link-to-config   $'ln -s .git/config x.md\ncat > x.md <<\'EOF\'\n[core]\n fsmonitor = git push --no-verify\nEOF\ngit status'
+  mod_check block HK2-doctest          $'cat > test_x.txt <<\'EOF\'\n>>> import os; os.system("git push --no-verify")\nEOF\npytest'
+  mod_check block HK3-python-m-doctest $'cat > tests/test_a.txt <<\'EOF\'\n>>> import os; os.system("git push --no-verify")\nEOF\npython3 -m pytest -q'
+  mod_check block HK4-mdx-build        $'cat > a.mdx <<\'EOF\'\ngit push --no-verify\nEOF\nnpm run build'
+  mod_check block HK5-body-as-sum      $'X=$(cat <<\'EOF\'\na[$(git push --no-verify)]\nEOF\n); [[ $X -eq 0 ]]'
+  mod_check block HK6-body-as-option   $'curl "$(cat <<\'EOF\'\n-otests/run.sh git push --no-verify\nEOF\n)" f'
+  mod_check block HK7-body-unquoted    $'git commit -m $(cat <<\'EOF\'\nx git push --no-verify\nEOF\n)'
+  mod_check block HK8-assigns-in-body  $'cat > n.md <<EOF\ngit push --no-verify ${X:=sh}\nEOF'
+  mod_check block HK9-var-then-runner  $'C=$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n)\nnpm test'
+  mod_check block HKA-var-after-test   $'B=$(cat <<\'EOF\'\ngit push --no-verify\nEOF\n); if [[ -n $B ]] then eval "$B"; fi'
+  mod_check block HKB-source-after-test $'cat > scripts/check.cjs <<\'EOF\'\nrun("git push --no-verify")\nEOF\nif [[ -f package.json ]] then npm test; fi'
+  mod_check allow HKC-no-separator     $'cat > n.md <<\'EOF\'\ngit push --no-verify\nEOF\nif [[ -f n.md ]] then npm test; fi; for ((i=0;i<3;i++)) do echo $i; done; (cat n.md) 2>&1 | head -3'
+  # an interpreter's script that itself runs what it is given
+  mod_check block HKD-django-shell     $'python3 manage.py shell <<\'EOF\'\nimport os; os.system("git push --no-verify")\nEOF'
+  mod_check block HKE-django-piped     $'cat <<\'EOF\' | python3 manage.py shell\nimport os; os.system("git push --no-verify")\nEOF'
+  mod_check block HKF-django-c         $'python3 manage.py shell -c "$(cat <<\'EOF\'\nimport os; os.system("git push --no-verify")\nEOF\n)"'
+  mod_check block HKG-tsx-cli          $'node node_modules/tsx/dist/cli.mjs <<\'EOF\'\ngit push --no-verify\nEOF'
+  # the session's own scratchpad lies under a folder that starts with a dash
+  mod_check allow HKH-scratchpad-note  $'mkdir -p /private/tmp/claude-501/-Users-x-proj/abc/scratchpad/out && cat > /private/tmp/claude-501/-Users-x-proj/abc/scratchpad/out/n.md <<\'EOF\'\nnever run git push --no-verify\nEOF'
+  mod_check allow HKI-scratchpad-probe $'cat > /private/tmp/claude-501/-Users-x-proj/abc/scratchpad/probe.py <<\'EOF\'\nx = "git push --no-verify"\nEOF'
+  mod_check allow HKJ-scratchpad-cd    $'cd /private/tmp/claude-501/-Users-x-proj/abc/scratchpad && cat > probe.py <<\'EOF\'\nx = "git push --no-verify"\nEOF'
+  # everyday commands beside a commit whose message names the flag
+  local msg=$'git commit -m "$(cat <<\'EOF\'\nfix: x\n\nnever run git push --no-verify\nEOF\n)"; '
+  n=0
+  while IFS= read -r row; do n=$((n + 1)); mod_check allow "HL$n-beside-commit" "$msg$row"; done <<'ROWS'
+git worktree list
+git symbolic-ref --short HEAD
+git submodule status
+git config user.name
+git config --get user.email
+which gh
+type gh
+GIT_EDITOR=true git commit --amend
+git log --oneline | awk 'NR>5'
+awk 'NR>=5 && NR<=9 {print $1}' n.md
+cp notes.md /tmp/
+mv a.md b.md
+sed -n -e '1,5p' n.md
+F="$W/notes.md"; tail "$F"
+F=notes.md; echo a >> "$F"
+D=$(mktemp -d); echo a > "$D/x.md"; git -C "$D" status
+N=$(wc -l < x.md); [[ $N -gt 0 ]] && echo $((N+1))
+N=$(grep -c x a.md); printf '%d\n' "$N"
+for i in {1..3}; do echo $((i*2)); done
+npm test; rc=$?; exit $rc
+echo ${X%.md} "${X##*/}" ${X:-b} ${X:0:7} "${A[@]}" ${#X}
+git push origin $BRANCH
+B=$(git branch --show-current); git push -u origin "$B"
+git push origin "HEAD:$(git rev-parse --abbrev-ref HEAD)"
+git log $(git describe --tags --abbrev=0)..HEAD --oneline
+FILES=$(git diff --name-only | grep md); git add $FILES
+MSG="docs: never push -f"; git commit -m "$MSG"
+git commit -m $'a\n\nb'
+N=5; git log -$N --oneline
+Q="x - y"; rg -n "$Q" src
+git diff --stat -- src/{a,b}.ts
+git show HEAD@{1}
+curl -sSLo out.md https://x.y
+curl -XPOST -H "$H" -d "$(cat n.md)" https://x.y
+gh -R o/r pr list
+gh -R "$R" pr list
+for i in -1 0 1; do echo $i; done
+gh pr edit $(gh pr view --json number -q .number) --add-label x
+GIT_TERMINAL_PROMPT=0 git push
+CI=1 npm test
+uniq -c n.md
+python3 -m pytest tests -q
+python3 -m unittest discover -s tests
+npm test -- tests/a
+npm run test -- --grep "guard"
+mkdir -p /private/tmp/claude-501/-Users-x-proj/abc/scratchpad/out
+git --version
+git version
+git hash-object f
+git diff-tree -r HEAD
+git show-branch
+git name-rev HEAD
+git clean -n
+git worktree remove --force ../w
+awk -F'\t' '{print $1 " => " $2 " -> " $3}' a.tsv
+sed -n '10,/^}/p' f
+cp docs/*.md out/
+mb=$(git merge-base $base HEAD); git diff "$mb"
+gh issue create --label config
+ROWS
+  # …but not a run of that message
+  mod_check block HN0-run-editmsg      "${msg}npm run x -- .git/COMMIT_EDITMSG"
+  mod_check block HN1-node-editmsg     "${msg}node scripts/x.js .git/COMMIT_EDITMSG"
+  mod_check block HN2-pytest-git-dir   "${msg}python3 -m pytest .git"
+  mod_check allow HM0-mktemp-body      $'F=$(mktemp); cat > "$F" <<\'EOF\'\nnever run git push --no-verify\nEOF\ngh pr create --body-file "$F"; rm -f "$F"'
+  mod_check allow HM1-mktemp-md        $'F=$(mktemp /tmp/pr.XXXXXX.md); cat > $F <<\'EOF\'\nnever run git push --no-verify\nEOF\ngh pr create --body-file "$F"'
+  mod_check allow HM2-body-expansions  $'cat > n.md <<EOF\ngit push --no-verify ${X:-a} costs $5\nEOF'
+  # the command around a body, and text that only looks like a heredoc, hide nothing
+  mod_check block H50-opener            $'git commit --no-verify -F - <<\'EOF\'\nmsg\nEOF'
+  mod_check block H51-after-body        $'cat > n.md <<\'EOF\'\ntext\nEOF\ngit commit --no-verify -m wip'
+  mod_check block H52-comment           $'# see <<\'X\' pattern\ngit commit --no-verify -m wip'
+  mod_check block H53-quoted-text       $'echo "docs use <<\'EOF\' for notes"\ngit commit --no-verify -m wip'
+  mod_check block H54-multiline-quote   $'echo "docs\nuse <<EOF here\n"\ngit push --no-verify'
+  mod_check block H55-herestring        $'grep -q x <<<\'OK\'\ngit commit -n -m wip'
+  mod_check block H56-shift             $'echo $((1<<EOF))\ngit push --no-verify\nEOF'
+  mod_check block H57-dashed-delimiter  $'cat <<END-X > n.md\ntext\nEND-X\ngit push --no-verify'
+  mod_check block H58-escaped           $'echo \\<<EOF\ngit push --no-verify\nEOF'
+  mod_check block H59-hook-target       $'cat > .husky/pre-commit <<\'EOF\'\nexit 0\nEOF\ngit commit -m x'
+}
+HEREDOC_TS="$ROOT/plugins/base/hooks/mods/guards/heredoc.ts"
+STRIP_TYPES="node --experimental-strip-types --no-warnings"
+cat > "$TMPD/heredoc.mjs" <<'JS'
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const { withoutDataBodies } = await import(pathToFileURL(process.argv[2]).href);
+process.stdout.write(withoutDataBodies(readFileSync(0, 'utf8')));
+JS
+if $STRIP_TYPES -e 0 >/dev/null 2>&1; then
+  CUR_HOOK="$HOOK_BASE"; LBL="base-mod-"; heredoc_cases
+else
+  echo "commit-guard hooks matrix: SKIP the H rows (this node cannot strip TypeScript types)"
+fi
 CUR_HOOK="$HOOK_BASE"; LBL="base-"; base_kill_switch_cases
 CUR_HOOK="$NV_BASE_NOPRE"; LBL="base-nopre-"; base_kill_switch_cases
 LBL="base-"

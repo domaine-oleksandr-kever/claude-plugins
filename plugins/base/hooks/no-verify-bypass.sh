@@ -6,7 +6,10 @@
 # lose that argument; the developer can still bypass by hand in their own terminal.
 #
 # Run by base's hooks module (hooks/mods/guards/bash.ts) for a Bash call whose
-# command names a git verb. stdin: {"tool_name":"Bash","tool_input":{"command":"…"}}.
+# command names a git verb. stdin: {"tool_name":"Bash","tool_input":{"command":"…"}}, the
+# command without the heredoc bodies that are data, then a one-line copy, its message
+# elided, of each git command with a multi-line argument (hooks/mods/guards/heredoc.ts):
+# the segments below are read line by line.
 # Exit 2 + stderr blocks the call and feeds the message back to the model;
 # exit 0 lets it through. A missing or broken `awk`/`sed`/`tr` degrades the
 # scan to a shorter pipeline and then to the raw command; a `grep` that cannot
@@ -24,11 +27,13 @@
 # shape as the GNU operand permutation it has to catch, and a non-git-verb
 # command carrying the flag as an option token before a `--` (`git grep -n
 # --no-verify -- src/`), which reads as an alias invocation; bare prose
-# containing `git commit -n` outside quotes (echo args, heredoc bodies);
+# containing `git commit -n` outside quotes (echo args, a heredoc body the
+# mod could not drop as data);
 # a hook manager's kill switch (`HUSKY=0`, `LEFTHOOK=0`, `SKIP=<id>`) in front of a
 # NON-git command in the same line as a commit; and a
-# `-F -` heredoc body that names a hook file (`-m "<msg>"` is the safe
-# spelling — the message span is stripped, the stdin body cannot be). On a host
+# `-F -` heredoc body that names a hook file, where the mod could not drop it
+# (`-m "<msg>"` is the safe spelling — the message span is stripped, the stdin
+# body cannot be). On a host
 # with no working `sed` the raw command stands in for the normalized scan, so a
 # commit MESSAGE naming the flag false-blocks. With no working `grep` the
 # bash-native rail reads each commit span coarsely, so a hook path or a read-only

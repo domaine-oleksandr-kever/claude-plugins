@@ -72,7 +72,7 @@ export type BaseDogfood = { sid: string; failMs: number; script: string; reportM
 /**
  * Main-loop changes to project files outside `.claude/` this session id: `n` tool calls over `files` (at most 50),
  * `shell` recognised shell writes, `refused` the edit guard's denials, `direct` set by /base-edit-direct, `copied` once a
- * main-loop command put a drafter's draft on the clipboard.
+ * main-loop command put a draft that `.drafts.json` records as a drafter's on the clipboard.
  */
 export type BaseMainEdits = { sid: string; n: number; files: string[]; shell: number; refused: number; direct: boolean; copied?: boolean }
 

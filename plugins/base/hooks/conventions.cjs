@@ -6,7 +6,7 @@
  *                browser checks
  *   start rules  SessionStart: lean code (BASE_LEAN), writing style (BASE_STE), edit delegation (BASE_EDIT_MODEL), dogfood section
  *   subagent     SubagentStart: the share of the agent type on stdin; records the agent_type in
- *                <log dir>/<session>/agents/<agent_id>.json for base's MCP guard
+ *                <log dir>/<session>/agents/<agent_id>.json for base's MCP guard and drafter rule
  *   stop         Stop: blocks once per new plugin-script failure the mod listed in dogfood-state.json's `errors` and no report followed,
  *                and (BASE_AUTOSAVE) at most once per 3 turns a turn that did savable work and left the workspace in
  *                autosave-state.json stale; one block, both reasons
