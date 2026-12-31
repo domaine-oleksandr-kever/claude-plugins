@@ -53,9 +53,10 @@ paraphrase the draft file — not to check it, not to present it, not after an e
 shows its absolute path as a clickable link, the `unconfirmed` list, the questions and, on `ac: empty`,
 that the ticket has no AC with the `ac_proposal:` line verbatim as a suggestion for the developer to hand to
 the TL (a receipt line, not draft text; the plugin never writes it to the field or Jira). The only
-command on the file is `drafter-check.cjs`, which prints counts. base's guard refuses a main-session
-`Read` of a task workspace's `steps-to-test.md`, `pr-body.md` or `jira-comment.md` whenever base runs — on
-any model, `/base-edit-direct` included; only `BASE_GUARD=0` lifts it. That refusal is the rule, not
+commands on the file are `drafter-check.cjs` and a count (`wc -c`), which print no text of it, and the hand-off by path
+(`gh pr create --body-file`, `<base root>/scripts/clipboard.sh --file`). base's guard refuses a main-session read of a
+`steps-to-test.md`, `pr-body.md` or `jira-comment.md` that a drafter wrote (it records them in the workspace's
+`.drafts.json`) — on any model, `/base-edit-direct` included; only `BASE_GUARD=0` lifts it. That refusal is the rule, not
 an obstacle to route around.
 
 ## Questions and edits
