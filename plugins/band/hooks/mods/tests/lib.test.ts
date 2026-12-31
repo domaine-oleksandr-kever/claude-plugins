@@ -55,6 +55,7 @@ import {
   rateText,
   rowText,
   shortModel,
+  splitDigest,
   splitLabel,
   toChecklist,
   toRates,
@@ -269,7 +270,6 @@ describe('layout', () => {
     progress: { key: 'progress', label: 'Progress', hotkey: 'p', plain: true },
     log: { key: 'log', label: 'Log', hotkey: 'l', plain: true },
   }
-  const at = (w: number) => rowText(layout(full, w))
 
   test('width model', () => {
     expect(buttonText({ key: 'compact', label: 'Compact', hotkey: 'c', plain: true })).toBe('c: Compact')
@@ -280,86 +280,73 @@ describe('layout', () => {
     expect(cells(rowText(full))).toBe(157)
   })
 
-  test('drop order 1→8', () => {
-    expect(at(160)).toBe(rowText(full))
-    expect(at(157)).toBe(rowText(full))
-    expect(at(149)).toBe('cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% · 7d·fable 12% │ cost $139.14 │ ELC-1591 3/5 ▶ Preview themes │ c: Compact  x: Clear  p: Progress')
-    expect(at(139)).toBe('cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% · 7d·fable 12% │ cost $139.14 │ ELC-1591 3/5 ▶ Preview themes │ c: Compact  p: Progress')
-    expect(at(110)).toBe('cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% · 7d·fable 12% │ cost $139.14 │ c: Compact  p: Progress')
-    expect(at(100)).toBe('cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% · 7d·fable 12% │ c: Compact  p: Progress')
-    expect(at(80)).toBe('cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% │ c: Compact  p: Progress')
-    expect(at(70)).toBe('cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% │ c: Compact  p: Progress')
-    expect(at(60)).toBe('cache 42m │ Fable 5.1 ▾ │ ctx 47% │ c: Compact  p: Progress')
-    expect(at(50)).toBe('cache 42m │ ctx 47% │ c: Compact  p: Progress')
-    expect(at(40)).toBe('cache 42m │ ctx 47% │ c: Compact')
+  // Every part is there: an account, three windows, two reset marks, a step and four buttons.
+  const now = Date.parse('2026-10-03T12:00:00Z')
+  const whole: BandSegs = {
+    ...full,
+    account: 'work',
+    resetsNowMs: now,
+    rates: toRates([
+      { kind: 'five_hour', percentUsed: 61, resetsAt: '2026-10-03T14:05:00Z' },
+      { kind: 'seven_day', percentUsed: 34, resetsAt: '2026-10-06T16:00:00Z' },
+      { kind: 'seven_day_fable', percentUsed: 12, resetsAt: '2026-10-06T16:00:00Z' },
+    ]),
+  }
+
+  test('drop order: each row is kept at its own width, and one cell less drops exactly the next part', () => {
+    const rows = [
+      'work │ cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% ↻2h05m · 7d 34% · 7d·fable 12% ↻3d4h │ cost $139.14 │ ELC-1591 3/5 ▶ Preview themes │ c: Compact  x: Clear  p: Progress  l: Log',
+      'work │ cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% ↻2h05m · 7d 34% · 7d·fable 12% ↻3d4h │ cost $139.14 │ ELC-1591 3/5 │ c: Compact  x: Clear  p: Progress  l: Log',
+      'work │ cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% ↻2h05m · 7d 34% · 7d·fable 12% ↻3d4h │ cost $139.14 │ ELC-1591 3/5 │ c: Compact  x: Clear  p: Progress',
+      'work │ cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% ↻2h05m · 7d 34% · 7d·fable 12% ↻3d4h │ cost $139.14 │ ELC-1591 3/5 │ c: Compact  x: Clear',
+      'work │ cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% · 7d·fable 12% │ cost $139.14 │ ELC-1591 3/5 │ c: Compact  x: Clear',
+      'cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% · 7d·fable 12% │ cost $139.14 │ ELC-1591 3/5 │ c: Compact  x: Clear',
+      'cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% · 7d·fable 12% │ cost $139.14 │ c: Compact  x: Clear',
+      'cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% · 7d·fable 12% │ c: Compact  x: Clear',
+      'cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% │ c: Compact  x: Clear',
+      'cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% │ c: Compact  x: Clear',
+      'cache 42m │ Fable 5.1 ▾ │ ctx 47% │ c: Compact  x: Clear',
+      'cache 42m │ ctx 47% │ c: Compact  x: Clear',
+    ]
+    expect(rowText(whole)).toBe(rows[0]!)
+    rows.forEach((row, i) => {
+      expect(rowText(layout(whole, cells(row)))).toBe(row)
+      expect(rowText(layout(whole, cells(row) - 1))).toBe(rows[i + 1] ?? row)
+    })
   })
 
-  test('reset times: shown on a wide row, dropped right after Clear and before the digest', () => {
-    const now = Date.parse('2026-10-03T12:00:00Z')
-    const s: BandSegs = {
-      ...full,
-      resetsNowMs: now,
-      rates: toRates([
-        { kind: 'five_hour', percentUsed: 61, resetsAt: '2026-10-03T14:05:00Z' },
-        { kind: 'seven_day', percentUsed: 34, resetsAt: '2026-10-06T16:00:00Z' },
-        { kind: 'seven_day_fable', percentUsed: 12 },
-      ]),
+  test('cache, ctx, Compact and Clear stay at every width from 200 to 20', () => {
+    const s: BandSegs = { ...whole, digest: 'ELC-1591 3/5 ▶ Preview themes for QA review' }
+    const least = 'cache 42m │ ctx 47% │ c: Compact  x: Clear'
+    for (let w = 200; w >= 20; w--) {
+      const got = layout(s, w)
+      expect([got.cache, got.ctx, got.compact, got.clear]).toEqual([s.cache, s.ctx, s.compact, s.clear])
+      if (w >= cells(least)) expect(cells(rowText(got))).toBeLessThanOrEqual(w)
+      else expect(rowText(got)).toBe(least)
     }
-    const wide = 'cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% ↻2h05m · 7d 34% ↻3d4h · 7d·fable 12% │ cost $139.14 │ ELC-1591 3/5 ▶ Preview themes │ c: Compact  x: Clear  p: Progress  l: Log'
-    expect(rowText(s)).toBe(wide)
-    expect(cells(wide)).toBe(170)
-    expect(rowText(layout(s, 170))).toBe(wide)
-    expect(rowText(layout(s, 152))).toBe('cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% ↻2h05m · 7d 34% ↻3d4h · 7d·fable 12% │ cost $139.14 │ ELC-1591 3/5 ▶ Preview themes │ c: Compact  p: Progress')
-    expect(rowText(layout(s, 151))).toBe('cache 42m │ Fable 5.1 ▾ │ ctx 47% │ 5h 61% · 7d 34% · 7d·fable 12% │ cost $139.14 │ ELC-1591 3/5 ▶ Preview themes │ c: Compact  p: Progress')
-    expect(layout(s, 151).resetsNowMs).toBeNull()
-    expect(layout(s, 138).digest).toBeNull()
-    expect(layout(s, undefined)).toBe(s)
-    expect(layout(s, 0)).toBe(s)
   })
 
-  test('weekly windows sharing a reset show it once; a narrow row still drops it first', () => {
-    const now = Date.parse('2026-10-03T12:00:00Z')
-    const s: BandSegs = {
-      ...full,
-      resetsNowMs: now,
-      rates: toRates([
-        { kind: 'five_hour', percentUsed: 61, resetsAt: '2026-10-03T14:05:00Z' },
-        { kind: 'seven_day', percentUsed: 34, resetsAt: '2026-10-06T16:00:00Z' },
-        { kind: 'seven_day_fable', percentUsed: 12, resetsAt: '2026-10-06T16:00:20Z' },
-      ]),
+  test('a digest without a step loses nothing at the first step: Log goes', () => {
+    for (const digest of ['ELC-1591 ✓ 5/5', 'ELC-1588']) {
+      const s: BandSegs = { ...whole, digest }
+      expect(layout(s, cells(rowText(s)) - 1)).toEqual({ ...s, log: null })
     }
-    expect(rowText(s)).toContain('│ 5h 61% ↻2h05m · 7d 34% · 7d·fable 12% ↻3d4h │')
-    const narrow = layout(s, cells(rowText(s)) - 1 - 'x: Clear  l: Log  '.length)
-    expect(narrow.resetsNowMs).toBeNull()
-    expect(rowText(narrow)).toContain('│ 5h 61% · 7d 34% · 7d·fable 12% │')
+    expect(splitDigest('ELC-1591 3/5 ▶ Preview themes')).toEqual(['ELC-1591 3/5', ' ▶ Preview themes'])
+    expect(splitDigest('ELC-1591 ✓ 5/5')).toEqual(['ELC-1591 ✓ 5/5', ''])
   })
 
-  test('the account leads the row and goes right after the reset times, before the digest', () => {
-    const now = Date.parse('2026-10-03T12:00:00Z')
-    const s: BandSegs = {
-      ...full,
-      account: 'work',
-      resetsNowMs: now,
-      rates: toRates([{ kind: 'five_hour', percentUsed: 61, resetsAt: '2026-10-03T14:05:00Z' }]),
-    }
-    const wide = rowText(s)
-    expect(wide).toStartWith('work │ cache 42m │ Fable 5.1 ▾ │')
-    expect(rowText({ ...s, account: 'personal' })).toStartWith('personal │ cache 42m │')
-    expect(rowText({ ...s, account: 'work', cache: null })).toStartWith('work │ Fable 5.1 ▾ │')
-    const noButtons = cells(wide) - cells('  x: Clear  l: Log')
-    expect(layout(s, noButtons).account).toBe('work')
-    expect(layout(s, noButtons).resetsNowMs).toBe(now)
-    const noResets = layout(s, noButtons - 1)
-    expect(noResets.resetsNowMs).toBeNull()
-    expect(noResets.account).toBe('work')
-    const noAccount = layout(s, cells(rowText(noResets)) - 1)
-    expect(noAccount.account).toBeNull()
-    expect(noAccount.digest).toBe(full.digest)
-    expect(layout(s, cells(rowText(noAccount)) - 1).digest).toBeNull()
+  test('a row that fits is returned unchanged', () => {
+    expect(layout(whole, cells(rowText(whole)))).toBe(whole)
+    expect(layout(whole, 400)).toBe(whole)
+  })
+
+  test('the account leads the row, before the cache or the model', () => {
+    expect(rowText({ ...full, account: 'personal' })).toStartWith('personal │ cache 42m │')
+    expect(rowText({ ...full, account: 'work', cache: null })).toStartWith('work │ Fable 5.1 ▾ │')
   })
 
   test('the fullest window outlives the others wherever it sits', () => {
-    const s = { ...full, log: null, clear: null, digest: null, cost: null, rates: toRates([
+    const s = { ...full, log: null, progress: null, digest: null, cost: null, rates: toRates([
       { kind: 'five_hour', percentUsed: 10 },
       { kind: 'seven_day', percentUsed: 90 },
     ]) }
@@ -413,23 +400,22 @@ describe('layout', () => {
     expect(splitLabel('slim-mods')).toEqual(['slim-mods', ''])
   })
 
-  test('cache, ctx and Compact survive 30 columns', () => {
+  test('cache, ctx, Compact and Clear survive 30 columns', () => {
     const narrow = layout({ ...full, account: 'personal', compact: { ...full.compact, plain: false } }, 30)
-    expect(rowText(narrow)).toBe('cache 42m │ ctx 47% │ [ Compact ]')
+    expect(rowText(narrow)).toBe('cache 42m │ ctx 47% │ [ Compact ]  x: Clear')
     expect(narrow.account).toBeNull()
     expect(narrow.model).toBeNull()
     expect(narrow.rates).toEqual([])
     expect(narrow.cost).toBeNull()
     expect(narrow.digest).toBeNull()
     expect(narrow.resetsNowMs).toBeNull()
-    expect(narrow.clear).toBeNull()
     expect(narrow.progress).toBeNull()
     expect(narrow.log).toBeNull()
   })
 
   test('an unmeasured width keeps the row whole', () => {
-    expect(layout(full, 0)).toBe(full)
-    expect(layout(full, undefined)).toBe(full)
+    expect(layout(whole, 0)).toBe(whole)
+    expect(layout(whole, undefined)).toBe(whole)
   })
 })
 

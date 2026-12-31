@@ -196,7 +196,7 @@ export type BandSegs = {
   cost: string | null
   digest: string | null
   compact: BandButton
-  clear: BandButton | null
+  clear: BandButton
   progress: BandButton | null
   log: BandButton | null
 }
@@ -235,18 +235,19 @@ export function cells(text: string): number {
 }
 
 /**
- * Drops segments until the row fits `bodyColumns`: the Log button (/band-log stays), the Clear button (/clear
- * stays), the rates' reset times, the account, the digest, the cost, then rate windows beyond the fullest (least
- * full first), then the last rate, the model, the Progress button.
- * Cache, ctx and Compact are never dropped. 0 or absent columns = a surface that did not measure: kept whole.
+ * Drops parts until the row fits `bodyColumns`: the digest's step, the Log button (/band-log stays), the Progress
+ * button (/band-progress stays), the rates' reset times, the account, the rest of the digest, the cost, then rate
+ * windows beyond the fullest (least full first), then the last rate, the model.
+ * Cache, ctx, Compact and Clear are never dropped. 0 or absent columns = a surface that did not measure: kept whole.
  */
 export function layout(segs: BandSegs, bodyColumns: number | undefined): BandSegs {
   if (!bodyColumns || bodyColumns <= 0) return segs
   let s: BandSegs = segs
   const fits = () => cells(rowText(s)) <= bodyColumns
   if (fits()) return s
-  if (s.log !== null) s = { ...s, log: null }
-  if (!fits() && s.clear !== null) s = { ...s, clear: null }
+  if (s.digest !== null) s = { ...s, digest: splitDigest(s.digest)[0] }
+  if (!fits() && s.log !== null) s = { ...s, log: null }
+  if (!fits() && s.progress !== null) s = { ...s, progress: null }
   if (!fits() && s.resetsNowMs !== null) s = { ...s, resetsNowMs: null }
   if (!fits() && s.account !== null) s = { ...s, account: null }
   if (!fits() && s.digest !== null) s = { ...s, digest: null }
@@ -258,7 +259,6 @@ export function layout(segs: BandSegs, bodyColumns: number | undefined): BandSeg
   }
   if (!fits() && s.rates.length) s = { ...s, rates: [] }
   if (!fits() && s.model !== null) s = { ...s, model: null }
-  if (!fits() && s.progress !== null) s = { ...s, progress: null }
   return s
 }
 
@@ -575,6 +575,12 @@ export function digestOf(p: unknown): string | null {
   if (total === 0) return s.workId
   if (current === null) return `${s.workId} ✓ ${done}/${total}`
   return `${s.workId} ${done}/${total} ▶ ${current}`
+}
+
+/** The digest cut before its step: [`ELC-1591 3/5`, ` ▶ Preview themes`]; no step → the whole digest and ''. */
+export function splitDigest(digest: string): [string, string] {
+  const i = digest.indexOf(' ▶ ')
+  return i < 0 ? [digest, ''] : [digest.slice(0, i), digest.slice(i)]
 }
 
 /** The plan and the person behind a login, as a login record or the profile endpoint reports them. */

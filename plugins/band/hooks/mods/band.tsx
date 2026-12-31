@@ -38,6 +38,7 @@ import {
   rateCard,
   rateText,
   resetMark,
+  splitDigest,
   splitLabel,
   toChecklist,
 } from './lib'
@@ -402,22 +403,20 @@ export function registerBand(on: On, options: PluginOptions): void {
     }
     if (segs.digest !== null) {
       // The step is the digest's long half, so on a desktop it is a part of its own.
-      const stepAt = isDesktop ? segs.digest.indexOf(' ▶ ') : -1
+      const [head, step] = isDesktop ? splitDigest(segs.digest) : [segs.digest, '']
       add([
         <Box key="seg-digest" flexDirection="row">
           {isDesktop ? <Text>{`${GLYPH.digest} `}</Text> : null}
-          {labeled(stepAt < 0 ? segs.digest : segs.digest.slice(0, stepAt), { bold: true }, {})}
+          {labeled(head, { bold: true }, {})}
         </Box>,
       ])
-      if (stepAt >= 0) add([<Text wrap="truncate-end">{segs.digest.slice(stepAt)}</Text>], null)
+      if (step) add([<Text wrap="truncate-end">{step}</Text>], null)
     }
     const buttons: RenderNode[] = []
     const look = letters ?? (segs.compact.plain ? {} : { variant: 'primary' as const })
     buttons.push(<Button key="compact" label="Compact" {...hot('c')} {...look} onPress={() => pressCompact($)} />)
-    if (segs.clear !== null) {
-      buttons.push(<Text>{'  '}</Text>)
-      buttons.push(<Button key="clear" label="Clear" {...hot('x')} {...(letters ?? { dimColor: true })} onPress={() => pressClear($)} />)
-    }
+    buttons.push(<Text>{'  '}</Text>)
+    buttons.push(<Button key="clear" label="Clear" {...hot('x')} {...(letters ?? { dimColor: true })} onPress={() => pressClear($)} />)
     if (segs.progress !== null) {
       buttons.push(<Text>{'  '}</Text>)
       buttons.push(<Button key="progress" label="Progress" {...hot('p')} {...(letters ?? { dimColor: true })} onPress={() => {}} />)
@@ -451,9 +450,10 @@ export function registerBand(on: On, options: PluginOptions): void {
         </Box>
       )
     }
+    // One cell high: below the narrowest row an untruncated separator or gap wraps, and would take a second row.
     // No overflow="hidden" here: it would clip the terminal's cards on the rule row above.
     const rowBox = (
-      <Box flexDirection="row">
+      <Box flexDirection="row" height={1}>
         {parts.flat()}
       </Box>
     )

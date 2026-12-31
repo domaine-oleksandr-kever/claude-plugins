@@ -149,6 +149,16 @@ describe('band', () => {
       expect(nodes(wrapping[1]).some(n => n.props?.key === 'compact')).toBe(true)
     })
 
+    test(`${surface}: below the narrowest row the terminal's row stays one cell high, whatever wraps inside it`, async ($, on) => {
+      world(on)
+      await start($, surface)
+      const ui = await mount($, surface, { bodyColumns: 29 })
+      await mainTurn($)
+      await measure($, { window: 200_000, percent: 47 })
+      const holders = nodes(await ui.drawn()).filter(n => n.type === 'Box' && (n.children ?? []).some((c: any) => c?.props?.key === 'clear'))
+      expect(holders.map(n => n.props.height)).toEqual([isDesktop ? undefined : 1])
+    })
+
     test(`${surface}: a measurement redraws ctx and shows Compact`, async ($, on) => {
       world(on)
       await start($, surface)
@@ -277,7 +287,7 @@ describe('band', () => {
       expect(rates[0]!.node.props).toMatchObject({ color: 'warning', bold: true })
     })
 
-    test(`${surface}: a window with a reset time trails it dim after the percentage; a narrow row drops it before the digest`, async ($, on) => {
+    test(`${surface}: a window with a reset time trails it dim after the percentage; a narrow row drops it after the digest's step and before the rest of the digest`, async ($, on) => {
       world(on, {}, TASK)
       await start($, surface)
       const ui = await mount($, surface)
@@ -289,10 +299,10 @@ describe('band', () => {
       expect(await textOf(ui, /^7d /)).toBe('7d 0%')
       expect((await valueOf(ui, /^5h /))?.props).toMatchObject({ dimColor: true })
       expect(await textOf(ui, /^5h window: /)).toBe('5h window: 14% used, resets in 2h 05m')
-      // Wide enough for the digest without the reset time: a desktop keeps both.
-      const narrow = await mount($, surface, { bodyColumns: 110 })
+      // Wide enough for the work id and count without the reset time: a desktop keeps all.
+      const narrow = await mount($, surface, { bodyColumns: 90 })
       expect(await textOf(narrow, /^5h /)).toBe(isDesktop ? '5h 14% ↻2h05m' : '5h 14%')
-      expect(await textOf(narrow, /ELC-1591/)).toBe(isDesktop ? '📋 ELC-1591 3/5' : 'ELC-1591 3/5 ▶ Preview themes')
+      expect(await textOf(narrow, /ELC-1591/)).toBe(isDesktop ? '📋 ELC-1591 3/5' : 'ELC-1591 3/5')
     })
 
     test(`${surface}: weekly windows sharing a reset show it once, after the last; each card keeps its own`, async ($, on) => {
@@ -1139,7 +1149,7 @@ describe('band', () => {
       expect(cards.map(c => c.props.width)).toContain(cells(cacheCard))
     })
 
-    test(`${surface}: a narrow band keeps cache, ctx and Compact; a desktop drops nothing`, async ($, on) => {
+    test(`${surface}: a narrow band keeps cache, ctx, Compact and Clear; a desktop drops nothing`, async ($, on) => {
       world(on, {}, TASK)
       await start($, surface)
       // The desktop seeds no model: a response names it.
@@ -1161,33 +1171,32 @@ describe('band', () => {
       }
       expect(await textOf(ui, /^5h|^⏳|ELC-1591/)).toBeUndefined()
       expect(await shownModel(ui, surface)).toBeUndefined()
-      expect(await ui.find({ key: 'clear' })).toBeUndefined()
+      expect(await ui.find({ key: 'clear' })).toBeDefined()
       expect(await ui.find({ key: 'progress' })).toBeUndefined()
       expect(await ui.find({ key: 'log' })).toBeUndefined()
     })
 
-    test(`${surface}: Log drops first, then Clear, before the model`, async ($, on) => {
+    test(`${surface}: the digest's step drops first, then Log, then Progress; a desktop keeps them`, async ($, on) => {
       world(on, {}, TASK)
       await start($, surface)
       if (isDesktop) await mainTurn($, undefined, 'claude-fable-5-1')
       await measure($, { window: 200_000, percent: 60 })
       // `cache — │ fable-5-1 ▾ │ ctx 60% │ ELC-1591 3/5 ▶ Preview themes │ c: Compact  x: Clear  p: Progress  l: Log` is 107
-      // cells; without Log 99, without Clear too 89.
-      const wide = await mount($, surface, { bodyColumns: 100 })
-      expect(await wide.find({ key: 'clear' })).toBeDefined()
-      if (isDesktop) expect(await wide.find({ key: 'log' })).toBeDefined()
-      else expect(await wide.find({ key: 'log' })).toBeUndefined()
-      const ui = await mount($, surface, { bodyColumns: 90 })
-      expect(await ui.find({ key: 'compact' })).toBeDefined()
-      expect(await ui.find({ key: 'progress' })).toBeDefined()
-      expect(await shownModel(ui, surface)).toBe('fable-5-1')
-      if (isDesktop) {
-        expect(await ui.find({ key: 'clear' })).toBeDefined()
-        expect(await ui.find({ key: 'log' })).toBeDefined()
-        return
+      // cells; without the step 90, without Log too 82, without Progress too 69.
+      const all = ['compact', 'clear', 'progress', 'log']
+      for (const [bodyColumns, step, keys] of [
+        [107, true, all],
+        [106, false, all],
+        [89, false, ['compact', 'clear', 'progress']],
+        [81, false, ['compact', 'clear']],
+      ] as const) {
+        const ui = await mount($, surface, { bodyColumns })
+        const drawn = nodes(await ui.drawn())
+        expect(drawn.filter(n => n.type === 'Button' && n.props.key !== 'model').map(n => n.props.key)).toEqual(isDesktop ? all : [...keys])
+        expect(await textOf(ui, /ELC-1591/)).toBe(isDesktop ? '📋 ELC-1591 3/5' : step ? 'ELC-1591 3/5 ▶ Preview themes' : 'ELC-1591 3/5')
+        expect(drawn.some(n => n.type === 'Text' && strOf(n).includes('▶'))).toBe(isDesktop || step)
+        expect(await shownModel(ui, surface)).toBe('fable-5-1')
       }
-      expect(await ui.find({ key: 'clear' })).toBeUndefined()
-      expect(await ui.find({ key: 'log' })).toBeUndefined()
     })
 
     test(`${surface}: the digest hides while the pane is shown and returns when it closes`, async ($, on) => {
