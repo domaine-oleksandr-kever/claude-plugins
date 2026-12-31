@@ -1,5 +1,5 @@
 import { describe, expect } from 'claude-code/testing'
-import { CRIT, SEP, cells, glyphText } from '../lib'
+import { CRIT, cells, glyphText } from '../lib'
 import { KEPT, MIN, SNAP, SURFACES, T0, TASK, baseState, logged, mainTurn, measure, peek, peekCache, resumed, sibBase, run, sibSlim, start, teamState, test, world } from './world'
 import type { Surface } from './world'
 
@@ -107,25 +107,45 @@ describe('band', () => {
       expect(await textOf(ui, /^5h /)).toBe('5h 100%')
     })
 
-    test(`${surface}: a narrow desktop panel wraps the figures and the buttons; each group is one unshrinking unit led by its separator`, async ($, on) => {
+    test(`${surface}: a narrow desktop panel wraps the figures and the buttons; each unit is unshrinking and led by its separator`, async ($, on) => {
       world(on, {}, TASK)
       await start($, surface)
       const ui = await mount($, surface)
       await mainTurn($)
-      await measure($, { window: 200_000, percent: 31 }, [{ kind: 'five_hour', percentUsed: 9 }, { kind: 'seven_day', percentUsed: 27 }])
+      await measure($, { window: 200_000, percent: 31 }, [
+        { kind: 'five_hour', percentUsed: 4, resetsAt: new Date(T0 + 125 * MIN).toISOString() },
+        { kind: 'seven_day', percentUsed: 94 },
+        { kind: 'seven_day_fable', percentUsed: 84 },
+      ])
       const all = nodes(await ui.drawn())
-      const groups = all.filter(n => n.type === 'Box' && String(n.props.key).startsWith('group-'))
+      const boxes = all.filter(n => n.type === 'Box' && String(n.props.key).startsWith('unit-'))
+      const wrapping = all.filter(n => n.type === 'Box' && n.props.flexWrap === 'wrap')
+      const shown = (n: any) => texts(n).filter(t => !t.inCard).map(t => strOf(t.node)).join('')
       if (!isDesktop) {
-        expect(groups).toEqual([])
-        expect(all.filter(n => n.props?.flexWrap !== undefined)).toEqual([])
+        expect(boxes).toEqual([])
+        expect(wrapping).toEqual([])
+        expect(all.some(n => n.type === 'Box' && shown(n).includes(' │ 5h 4% ↻2h05m · 7d 94% · 7d·fable 84% │ ELC-1591 3/5 ▶ Preview themes │ '))).toBe(true)
         return
       }
-      const wrapping = all.filter(n => n.type === 'Box' && n.props.flexWrap === 'wrap')
       expect(wrapping.length).toBe(2)
-      expect(wrapping[0].children.map((c: any) => c.props.key)).toEqual(groups.map(g => g.props.key))
-      expect(groups.length).toBeGreaterThan(3)
-      expect(groups.every(g => g.props.flexShrink === 0)).toBe(true)
-      expect(groups.map(g => strOf(g.children[0]) === SEP)).toEqual(groups.map((_, i) => i > 0))
+      expect(wrapping[0].children).toEqual(boxes)
+      expect(boxes.every(b => b.props.flexShrink === 0)).toBe(true)
+      expect(boxes.map(shown)).toEqual([
+        '⏱ 60m',
+        expect.stringMatching(/^ │ 🤖 /),
+        ' │ 🧠 31%',
+        ' │ ⏳ 5h 4% ↻2h05m',
+        ' · 7d 94%',
+        ' · 7d·fable 84%',
+        ' │ 📋 ELC-1591 3/5',
+        ' ▶ Preview themes',
+      ])
+      // Each window's hover scope, card included, wraps with it.
+      for (const [i, kind] of [[3, 'five_hour'], [4, 'seven_day'], [5, 'seven_day_fable']] as const) {
+        const scope = nodes(boxes[i]).filter(n => String(n.props?.key).startsWith('seg-rate-'))
+        expect(scope.map(n => n.props.key)).toEqual([`seg-rate-${kind}`])
+        expect(nodes(scope[0]).filter(n => n.hover?.display === 'flex')).toHaveLength(1)
+      }
       expect(nodes(wrapping[1]).some(n => n.props?.key === 'compact')).toBe(true)
     })
 
@@ -150,7 +170,7 @@ describe('band', () => {
       expect((await valueOf(ui, costRe))?.props).toMatchObject({ bold: true })
       expect(await textOf(ui, /^session cost: /)).toBe('session cost: $139.14 at API prices, as /cost counts it (a subscription is not billed per request)')
       const order = (await unitsOf(ui)).map(u => u.text).filter(t => /^(5h \d|cost |💰 |📋 |ELC-1591)/.test(t))
-      expect(order).toEqual(['5h 61%', L('cost $139.14'), isDesktop ? '📋 ELC-1591 3/5 ▶ Preview themes' : 'ELC-1591 3/5 ▶ Preview themes'])
+      expect(order).toEqual(['5h 61%', L('cost $139.14'), isDesktop ? '📋 ELC-1591 3/5' : 'ELC-1591 3/5 ▶ Preview themes'])
     })
 
     test(`${surface}: 85 % → primary Compact and CRIT ctx; 50 % and 10 % → normal Compact`, async ($, on) => {
@@ -272,7 +292,7 @@ describe('band', () => {
       // Wide enough for the digest without the reset time: a desktop keeps both.
       const narrow = await mount($, surface, { bodyColumns: 110 })
       expect(await textOf(narrow, /^5h /)).toBe(isDesktop ? '5h 14% ↻2h05m' : '5h 14%')
-      expect(await textOf(narrow, /ELC-1591/)).toBe(isDesktop ? '📋 ELC-1591 3/5 ▶ Preview themes' : 'ELC-1591 3/5 ▶ Preview themes')
+      expect(await textOf(narrow, /ELC-1591/)).toBe(isDesktop ? '📋 ELC-1591 3/5' : 'ELC-1591 3/5 ▶ Preview themes')
     })
 
     test(`${surface}: weekly windows sharing a reset show it once, after the last; each card keeps its own`, async ($, on) => {
@@ -1133,7 +1153,7 @@ describe('band', () => {
         // Proportional text: bodyColumns do not measure the row, so the width model stays out of it.
         expect(await textOf(ui, /^🤖 /)).toBe('🤖 fable-5-1')
         expect(await textOf(ui, /^5h /)).toBe('5h 61%')
-        expect(await textOf(ui, /^📋 /)).toBe('📋 ELC-1591 3/5 ▶ Preview themes')
+        expect(await textOf(ui, /^📋 /)).toBe('📋 ELC-1591 3/5')
         expect(await ui.find({ key: 'clear' })).toBeDefined()
         expect(await ui.find({ key: 'progress' })).toBeDefined()
         expect(await ui.find({ key: 'log' })).toBeDefined()
@@ -1175,7 +1195,7 @@ describe('band', () => {
       await start($, surface)
       await measure($, { window: 200_000, percent: 47 }, [{ kind: 'five_hour', percentUsed: 61 }])
       const ui = await mount($, surface)
-      const digest = isDesktop ? '📋 ELC-1591 3/5 ▶ Preview themes' : 'ELC-1591 3/5 ▶ Preview themes'
+      const digest = isDesktop ? '📋 ELC-1591 3/5' : 'ELC-1591 3/5 ▶ Preview themes'
       const digestRe = /ELC-1591/
       const others = async () => (await ui.findAll({ type: 'Text' })).map((t: any) => t.text).filter((t: string) => t !== digest)
       expect(await textOf(ui, digestRe)).toBe(digest)
@@ -1200,8 +1220,8 @@ describe('band', () => {
     expect(await textOf(desk, /^⏳/)).toBe('⏳ ')
     expect(await textOf(desk, /^🤖 /)).toBe('🤖 fable-5-1')
     const model = nodes(await desk.drawn()).find(n => n.type === 'Box' && n.props?.key === 'seg-model')
-    const modelGroup = nodes(await desk.drawn()).find(n => String(n.props?.key).startsWith('group-') && n.children.some((c: any) => c.props?.key === 'seg-model'))
-    expect(modelGroup?.props).toMatchObject({ flexDirection: 'row', flexShrink: 0 })
+    const modelUnit = nodes(await desk.drawn()).find(n => String(n.props?.key).startsWith('unit-') && n.children.some((c: any) => c.props?.key === 'seg-model'))
+    expect(modelUnit?.props).toMatchObject({ flexDirection: 'row', flexShrink: 0 })
     const modelText = nodes(model).find(n => n.type === 'Text')
     expect(strOf(modelText)).toBe('🤖 fable-5-1')
     expect(modelText?.props?.wrap).toBeUndefined()
@@ -1271,7 +1291,7 @@ describe('buttons from published state', () => {
       w.vars.SIB_BASE_PROGRESS = JSON.stringify(SNAP)
       await sibBase($)
       expect(await keys(ui)).toEqual(['compact', 'clear', 'progress', 'log'])
-      expect(await textOf(ui, /ELC-1591/)).toBe(`${surface === 'desktop' ? '📋 ' : ''}ELC-1591 3/5 ▶ Preview themes`)
+      expect(await textOf(ui, /ELC-1591/)).toBe(surface === 'desktop' ? '📋 ELC-1591 3/5' : 'ELC-1591 3/5 ▶ Preview themes')
       w.vars.SIB_BASE_PROGRESS = 'null'
       await sibBase($)
       expect(await keys(ui)).toEqual(['compact', 'clear', 'log'])

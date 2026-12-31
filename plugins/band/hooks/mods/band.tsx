@@ -316,7 +316,7 @@ export function registerBand(on: On, options: PluginOptions): void {
     )
     // The reset time trails the bold value, dim, once per group of windows sharing it: rowText measures the same ` ↻2h05m`.
     const resets = groupResets(segs.rates, segs.resetsNowMs)
-    const rate = (r: BandRate, i: number): RenderNode[] => {
+    const rate = (r: BandRate, i: number): RenderNode => {
       const reset = resetMark(resets[i] ?? null)
       const pct = labeled(rateText(r), dimLabel, { bold: true, ...LEVEL_PROPS[pctLevel(r.pct)] })
       const body = reset ? (
@@ -329,7 +329,7 @@ export function registerBand(on: On, options: PluginOptions): void {
       ) : (
         pct
       )
-      return [...(i > 0 ? [<Text dimColor> · </Text>] : []), hoverable(`seg-rate-${r.kind}`, body, rateCard(r, now))]
+      return hoverable(`seg-rate-${r.kind}`, body, rateCard(r, now))
     }
 
     // A desktop draws a hotkey as a badge on its native button, and its buttons are clicked: no hotkeys there.
@@ -366,18 +366,22 @@ export function registerBand(on: On, options: PluginOptions): void {
       )
     }
 
-    const groups: RenderNode[][] = []
+    // The row's parts, each carrying its leading separator (null = its own text opens it): the terminal joins them, a desktop wraps between them.
+    const parts: RenderNode[][] = []
+    const add = (nodes: RenderNode[], sep: string | null = SEP) => {
+      parts.push(parts.length > 0 && sep !== null ? [<Text dimColor>{sep}</Text>, ...nodes] : nodes)
+    }
     if (segs.account !== null && acct !== null) {
       const word = isDesktop ? <Text>{GLYPH[segs.account]}</Text> : <Text dimColor>{segs.account}</Text>
-      groups.push([hoverable('seg-account', word, accountCard(acct))])
+      add([hoverable('seg-account', word, accountCard(acct))])
     }
     if (segs.cache !== null) {
       const level = LEVEL_PROPS[cacheView(c, now, isWorking).level]
-      groups.push([hoverable('seg-cache', labeled(label(segs.cache), dimLabel, { bold: true, ...level }), cacheCard(c, now))])
+      add([hoverable('seg-cache', labeled(label(segs.cache), dimLabel, { bold: true, ...level }), cacheCard(c, now))])
     }
     // The terminal has no model menu of its own in reach, so its segment is the picker's button; the desktop app has one.
     if (segs.model !== null && m !== null) {
-      groups.push([
+      add([
         isDesktop ? (
           <Box key="seg-model" flexDirection="row">
             <Text>{`${GLYPH.model} ${segs.model}`}</Text>
@@ -388,20 +392,24 @@ export function registerBand(on: On, options: PluginOptions): void {
       ])
     }
     const ctxLevel = u.ctxPct === null ? {} : CTX_PROPS[pctLevel(u.ctxPct)]
-    groups.push([hoverable('seg-ctx', labeled(label(segs.ctx), dimLabel, { bold: true, ...ctxLevel }), ctxCard(u))])
-    if (segs.rates.length) {
-      groups.push([...(isDesktop ? [<Text>{`${GLYPH.rates} `}</Text>] : []), ...segs.rates.flatMap(rate)])
-    }
+    add([hoverable('seg-ctx', labeled(label(segs.ctx), dimLabel, { bold: true, ...ctxLevel }), ctxCard(u))])
+    segs.rates.forEach((r, i) => {
+      if (i > 0) add([rate(r, i)], ' · ')
+      else add([...(isDesktop ? [<Text>{`${GLYPH.rates} `}</Text>] : []), rate(r, i)])
+    })
     if (segs.cost !== null && u.costUsd !== null) {
-      groups.push([hoverable('seg-cost', labeled(label(segs.cost), dimLabel, { bold: true }), costCard(u.costUsd))])
+      add([hoverable('seg-cost', labeled(label(segs.cost), dimLabel, { bold: true }), costCard(u.costUsd))])
     }
     if (segs.digest !== null) {
-      groups.push([
+      // The step is the digest's long half, so on a desktop it is a part of its own.
+      const stepAt = isDesktop ? segs.digest.indexOf(' ▶ ') : -1
+      add([
         <Box key="seg-digest" flexDirection="row">
           {isDesktop ? <Text>{`${GLYPH.digest} `}</Text> : null}
-          {labeled(segs.digest, { bold: true }, {})}
+          {labeled(stepAt < 0 ? segs.digest : segs.digest.slice(0, stepAt), { bold: true }, {})}
         </Box>,
       ])
+      if (stepAt >= 0) add([<Text wrap="truncate-end">{segs.digest.slice(stepAt)}</Text>], null)
     }
     const buttons: RenderNode[] = []
     const look = letters ?? (segs.compact.plain ? {} : { variant: 'primary' as const })
@@ -420,15 +428,15 @@ export function registerBand(on: On, options: PluginOptions): void {
     }
     // A desktop draws native buttons: in the figures' row they squash it and sit far right, so they get a row of
     // their own below, left-aligned. The terminal keeps one row: its height is the scarce side there.
-    if (!isDesktop) groups.push(buttons)
+    if (!isDesktop) add(buttons)
 
     // A dim rule separates the band from the transcript above it; the desktop frames its panel itself.
     if (isDesktop) {
-      // A narrow panel wraps the row rather than overlapping its shrunk segments: each group is one unshrinking
-      // unit that carries its leading separator, so a wrapped line opens with `│` and none ends on one.
-      const units = groups.map((g, i) => (
-        <Box key={`group-${i}`} flexDirection="row" flexShrink={0}>
-          {i === 0 ? g : [<Text dimColor>{SEP}</Text>, ...g]}
+      // A narrow panel wraps the row rather than overlapping its shrunk segments: each part is one unshrinking
+      // unit, so a wrapped line opens with its separator and none ends on one.
+      const units = parts.map((p, i) => (
+        <Box key={`unit-${i}`} flexDirection="row" flexShrink={0}>
+          {p}
         </Box>
       ))
       // A row of air between the figures and the buttons, and around the whole, so the panel is not one dense block.
@@ -443,11 +451,10 @@ export function registerBand(on: On, options: PluginOptions): void {
         </Box>
       )
     }
-    const row = groups.flatMap((g, i) => (i === 0 ? g : [<Text dimColor>{SEP}</Text>, ...g]))
     // No overflow="hidden" here: it would clip the terminal's cards on the rule row above.
     const rowBox = (
       <Box flexDirection="row">
-        {row}
+        {parts.flat()}
       </Box>
     )
     return (

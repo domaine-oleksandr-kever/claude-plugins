@@ -2,7 +2,8 @@ import { describe, expect, mock } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { peek, run, start, test } from './world'
 
-const MANIFEST = /^\/.+\/plugins\/band\/\.claude-plugin\/plugin\.json$/
+/** The plugin folder's name is the host's (`plugins/band`, an install cache's `band/<version>`), so no test pins it. */
+const MANIFEST = /^\/.+\/\.claude-plugin\/plugin\.json$/
 const VERSION = '0.0.0-kit'
 
 /**

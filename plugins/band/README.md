@@ -18,7 +18,7 @@ and its own events. slim publishes its compression events. The team plugins on b
 publish their own start, install and doctor lines. Band reads these lines; it never writes another
 plugin's state.
 
-Current release: **band v0.16.3**.
+Current release: **band v0.16.4**.
 
 ## Status
 
@@ -131,7 +131,9 @@ dedicated error key is proven to draw on every theme.
 **Desktop and hover.** In the desktop app's Code tab, every segment carries a glyph instead of a word
 (`🏢 │ ⏱ 42m │ 🤖 fable-5-1 │ 🧠 47% │ ⏳ 5h 61% ↻2h05m · 7d 34% · 7d·fable 12% ↻3d4h │ 💰 $12.40 │ 📋 ELC-1591 3/5 ▶ …`).
 Compact, Clear, Progress and Log are native buttons there. The desktop draws proportional text, so
-the width rules above do not apply: band drops nothing, and the row clips at the panel's edge. When
+the width rules above do not apply: band drops nothing. A narrow panel wraps the figures onto more
+lines instead, between segments, between rate windows and before the digest's step (`▶ …`). A line
+never ends on a `│` or `·`: the next line opens with it. The buttons row wraps too. When
 the pointer rests on the account, the cache, ctx, a rate window or the cost, a one-line card appears. Cards work
 on the desktop and on terminals that pass the pointer through (kitty, Ghostty, iTerm2, WezTerm; tmux
 passes none). The cards read:
