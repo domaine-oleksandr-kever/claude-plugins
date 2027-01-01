@@ -1,0 +1,30 @@
+slim-engines — third-party attribution
+======================================
+
+This package is MIT-licensed (see LICENSE) except for the parts below. A full copy of the Apache
+License, Version 2.0 is LICENSE-APACHE beside this file.
+
+json.cjs (array crush) and log.cjs
+----------------------------------
+
+  Headroom
+  Copyright 2025 Headroom Contributors
+  This product includes software developed by the Headroom Contributors.
+  https://github.com/headroomlabs-ai/headroom
+  Licensed under the Apache License, Version 2.0.
+
+Both are MODIFIED re-implementations in JavaScript: the array crush of json.cjs of Headroom's
+SmartCrusher, log.cjs of its LogCompressor and the log branch of its ContentDetector. The file headers
+name what differs.
+
+codec/jpeg-decode.cjs and codec/jpeg-encode.cjs
+-----------------------------------------------
+
+  jpeg-js
+  Copyright (c) 2014, Eugene Ware. All rights reserved.
+  https://github.com/jpeg-js/jpeg-js
+  BSD 3-Clause License.
+
+The decoder derives from pdf.js jpg.js, Copyright 2011 notmasteryet, Apache License, Version 2.0. The
+encoder derives from code Copyright (c) 2008, Adobe Systems Incorporated, BSD 3-Clause License. The
+full notices are in the headers of the two files.

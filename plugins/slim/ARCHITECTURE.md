@@ -53,15 +53,15 @@ the code on the date at the bottom; the code wins when they drift.
 │                  which existing files a handle or a host notice may name                     │
 │  env.cjs         SLIM_* switches, from the process env only                                  │
 │  report.cjs      one metadata line per invocation → slim-debug.log; --report         │
-│  media.cjs       runs a media plan: ffprobe + ffmpeg, else sips, else ImageMagick, else the  │
-│                  JS codecs in engines/codec/ (PNG/JPEG images); outputs                      │
-│                  beside the input at the allowed path; a denied image copy: spill root       │
+│  media.cjs       the host placeholder + the engines' media backend; outputs beside the input │
+│                  at the allowed path; a denied image copy: spill root                        │
 └───────────────────────────────┬──────────────────────────────────────────────────────────────┘
                                 │ compress({ data, hint }, options) / sniff(input)   (plain require)
                                 ▼
 ┌─────────────────────────────────────────────────────────────────────────────────────────────┐
 │  LAYER 1 · ENGINES   plugins/slim/scripts/engines/*.cjs   — pure library, CONTRACT.md v1     │
 │  no env, no fs, no stdin, no child_process, no os, no timers; only crypto, zlib + siblings   │
+│  (except media-backend.cjs); also the npm package slim-engines, CONTRACT.md §9               │
 │                                                                                              │
 │  registry.cjs (the one engine table: id · module · spill ext · fit · stub · mcp)             │
 │  index.cjs → sniff.cjs ─┬─ json.cjs   (envelope unwrap · noise · ADF→md · smart crush · trim)│
@@ -77,6 +77,8 @@ the code on the date at the bottom; the code wins when they drift.
 │                         ├─ text-window.cjs (head + tail window, hidden-lines count)          │
 │                         └─ xml.cjs    (element tree, record lists ×N + samples · SVG elided) │
 │  media.cjs  (beside compress(): kindOf · plan resize / frames from probe facts · figure)     │
+│  media-backend.cjs  (fs + child_process; only delivery requires it: runs a media plan with   │
+│              ffprobe + ffmpeg, else sips, else ImageMagick, else the JS codecs in codec/)    │
 │  jq.cjs     (beside compress(): narrow a JSON document by a small jq subset, or refuse)      │
 │  spans.cjs  (beside compress(): the JSON / JSONL / log / HTML spans inside a mixed text)    │
 │  returns { v, engine, decision, text, stats, spill?, parts?, window?, meta?, warnings }      │
@@ -87,7 +89,8 @@ the code on the date at the bottom; the code wins when they drift.
 **Why three layers.** The engines are the asset that outlives this plugin: a proxy for another
 harness, a microservice, a CLI reuse them unchanged, so they know nothing about tools, files or
 switches (`tests/layout-assertions.sh` greps them for `process.env`, `fs`, `stdin`,
-`child_process`, `os`). Delivery is where Claude Code's rules live: a hook's result must keep the
+`child_process`, `os`). `media-backend.cjs` is the exception: it runs `ffmpeg` for this plugin and for
+callers of the npm package, and no other engine file requires it. Delivery is where Claude Code's rules live: a hook's result must keep the
 built-in tool's output shape, the host's overflow files must be resolved safely, and the switches,
 spill files and report log need a filesystem and a process. The module is as thin as
 the engine API allows: it hooks events, measures bytes, spawns, and draws. Moving logic up into the
@@ -183,8 +186,8 @@ them equal, so the pure pre-decision in the module and the core never disagree.
 - **Binary** (PNG, PDF, zip magic bytes) is refused before any engine runs.
 - **An MCP image block over 150 KB of base64** (a browser screenshot) is the one binary slim rewrites:
   the core decodes it, saves it to the spill root as `slim-mcp-<sha16>.<png|jpg|gif|webp>`, runs the
-  view tool's media backend (`delivery/media.cjs`, plan capped at 112.5 KB so the base64 fits 150 KB)
-  and puts the JPEG back in the block's own shape (`source.data` / `data`), followed by one text block:
+  view tool's media backend (`engines/media-backend.cjs`, plan capped at 112.5 KB so the base64 fits
+  150 KB) and puts the JPEG back in the block's own shape (`source.data` / `data`), followed by one text block:
   the figure, the size shown, the factor back to the size the tool returned, and the saved file.
   Engine `media`; no backend or no gain → passthrough `image-<reason>`. A whale text block beside
   it still goes to the per-block stub first; binary blocks stay whole there.
@@ -422,7 +425,8 @@ All rows live in `README.md` → Environment switches; `tests/readme-checks.sh` 
 
 | layer | suite | what it pins |
 |---|---|---|
-| engines | `tests/slim-engines.mjs` | contract shape, the engine registry and the id lists pinned to it, refusals, determinism, no fs writes, smart-crusher and log-compressor parity, purity grep, media planning, jq narrowing, prompt spans |
+| engines | `tests/slim-engines.mjs` | contract shape, the engine registry and the id lists pinned to it, refusals, determinism, no fs writes, smart-crusher and log-compressor parity, purity grep, media planning, jq narrowing, prompt spans, the npm manifest, its entries and their types |
+| engines (package) | `tests/pack-engines-sim.sh` | `scripts/pack-engines.cjs` against a fake npm; in containers (SKIP without docker, red with `REQUIRE_CONTAINERS=1`, which CI sets on Linux): the archive's files, an install with no network, `npm ci --ignore-scripts` from its lockfile, equal output hashes (package, repository, host; gradient angles on a rounding edge included), `tsc`, the media backend without `ffmpeg` (also forced to it) and with it on png, jpeg, webp, gif, mp4, mov and webm, the plugin folder alone |
 | engines (html) | `tests/html-slim-fixtures.mjs` | the html engine on `tests/fixtures/page.html` and malformed markup |
 | engines (a11y) | `tests/a11y-slim-fixtures.mjs` | the a11y engine on `tests/fixtures/a11y-*.txt`: sniff, exact bytes, every ref kept or in a range, fit stages, the generator |
 | engines (lint) | `tests/lint-slim-fixtures.mjs` | the lint engine on the ESLint / theme-check / tsc fixtures: sniff per grammar, exact bytes, every kept location in the input, counts equal the tool's summary, fit stages, Bash / MCP / Read delivery |
@@ -440,7 +444,7 @@ All rows live in `README.md` → Environment switches; `tests/readme-checks.sh` 
   `engines/registry.cjs` (spill ext, `fit`, `stub`, `mcp`), one rule in `engines/sniff.cjs`, its id added to
   the literal lists `tests/slim-engines.mjs` ER pins to the registry (`ENGINES` in
   `hooks/mods/node-hook.ts`, `SlimEngine` in `types/index.d.ts`, `VIEW_ENGINES` in
-  `hooks/mods/view.ts`), its section in `CONTRACT.md`, its fixture tests. Then decide per channel in
+  `hooks/mods/view.ts`, `EngineId` in `engines/index.d.cts`), its section in `CONTRACT.md`, its fixture tests. Then decide per channel in
   `delivery/channels.cjs` `admit()` whether the channel admits it (MCP: the row's `mcp` flag).
 - **A new channel**: a row in the module's `GATES` and `channels.ts` (tool → channel, what to read),
   the same row in `delivery/channels.cjs` (take out / put back the record shape — read the tool's

@@ -242,7 +242,8 @@ subfolder under `plugins/`:
 │                                 #   and mcp-fragment.json
 ├── scripts/
 │   ├── bootstrap.sh              # one-command clone + per-host install / update / uninstall
-│   └── install.sh                # Cursor / OpenCode / Codex-subagent installer
+│   ├── install.sh                # Cursor / OpenCode / Codex-subagent installer
+│   └── pack-engines.cjs          # slim's engines as the npm archive `slim-engines`
 ├── docs/                         # per-host quickstarts (install · update · what differs)
 │   ├── README.cursor.md
 │   ├── README.codex.md
@@ -259,6 +260,7 @@ subfolder under `plugins/`:
 │   ├── adf-md-fixtures.mjs          #  ADF ↔ markdown converter fixtures
 │   ├── json-slim-fixtures.mjs       #  mcp-slim pipeline + CLI + hook fixtures
 │   ├── slim-engines.mjs             #  slim's engine library as pure functions + its contract
+│   ├── pack-engines-sim.sh          #  the `slim-engines` package: pack script, install + media in containers (SKIP without docker; red with REQUIRE_CONTAINERS=1, as on CI's Linux jobs)
 │   ├── html-slim-fixtures.mjs       #  slim's HTML engine
 │   ├── slim-fixtures.mjs            #  slim's delivery: every channel end to end
 │   ├── mods-sim.sh                  #  hooks module: validate --strict + plugin test (SKIP without claude)

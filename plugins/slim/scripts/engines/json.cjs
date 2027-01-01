@@ -17,7 +17,7 @@
  * The array-crush (crushValue / analyseDictArray / sampleNumberArray / sampleStringArray) is a
  * port of the deterministic (empty-query) path of Headroom's SmartCrusher.
  *   Headroom — https://github.com/headroomlabs-ai/headroom — Copyright 2025 Headroom Contributors.
- *   Licensed under the Apache License, Version 2.0 (see tests/parity/NOTICE for attribution).
+ *   Licensed under the Apache License, Version 2.0 (see NOTICE beside this file).
  * This is a modified re-implementation in JavaScript; behaviour is pinned against Headroom's own
  * parity fixtures (tests/slim-engines.mjs, EP rows).
  */

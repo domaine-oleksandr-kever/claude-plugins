@@ -8,10 +8,13 @@
   `plugins/*/scripts/*.cjs`, `plugins/*/hooks/*.cjs`, and `tests/*.mjs` uses Node
   built-ins only (`fs`, `path`, `os`, `child_process`, …). No `package.json`, no
   `node_modules`, no npm installs — the plugin installs via git clone and must run on
-  bare Node on every developer machine. This applies to all FUTURE scripts and hooks
-  too. If a capability seems to need a library, port the minimal logic instead (with
-  license attribution — see MCP-COMPRESSION-PLAN.md's SmartCrusher port for the
-  pattern) or make the dependency an optional, silently-skipped backend.
+  bare Node on every developer machine. One exception:
+  `plugins/slim/scripts/engines/package.json`, the manifest that packs the slim engines for
+  other programs — no dependencies, no install step, and no plugin code reads it. The
+  policy applies to all FUTURE scripts and hooks too. If a capability seems to need a
+  library, port the minimal logic instead (with license attribution — see
+  MCP-COMPRESSION-PLAN.md's SmartCrusher port for the pattern) or make the dependency an
+  optional, silently-skipped backend.
   The policy covers the Claude Code hooks modules too (`plugins/*/hooks/mods/**/*.ts(x)`):
   the engine compiles it, so it imports only from `claude-code`, its own files and
   `types/index.d.ts` — no npm, no `require`, no `import()`, no Node or DOM globals.

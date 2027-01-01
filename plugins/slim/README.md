@@ -38,7 +38,7 @@ slim is a Claude Code hooks module (mods) and nothing else. Other hosts do not r
 runs as a classic hook. The hooks run wherever the plugin loads. The drawing (the ToolResult line,
 the ToolGroup suffix and the toast) shows in the terminal and the desktop app.
 
-Current release: **slim v0.17.12**.
+Current release: **slim v0.18.0**.
 
 ## Install
 
@@ -784,7 +784,8 @@ not make and that already holds files.
 Claude already downsizes every image it is shown to about 1568 px. So the resize and the JPEG
 re-encode save bytes and upload time more than tokens; slim never crops. The planning is the pure
 `plugins/slim/scripts/engines/media.cjs` (CONTRACT.md §5a). The backend is
-`plugins/slim/scripts/delivery/media.cjs`.
+`plugins/slim/scripts/engines/media-backend.cjs`. `plugins/slim/scripts/delivery/media.cjs` adds the
+placeholder that the host's Write tool leaves.
 
 ## What you see
 
@@ -1050,6 +1051,10 @@ slim has three layers with a hard boundary between each, plus its evals.
   are pure Node modules (no environment, no filesystem, no process, no timers): text or an object
   goes in, and a result object comes out. An engine returns what slim should spill; it never writes
   it. Any Node program can embed the library: a microservice, a CLI, a hook on another harness.
+  One file is the exception: `plugins/slim/scripts/engines/media-backend.cjs` starts `ffmpeg` and
+  writes files, and no other engine file loads it. The folder is also the npm package
+  `slim-engines`, packed by `scripts/pack-engines.cjs` (CONTRACT.md §9); the plugin itself needs no
+  install step.
   `plugins/slim/scripts/engines/registry.cjs` is the one table of engines (id, module, spill suffix,
   fit, stub and mcp flags). `plugins/slim/scripts/engines/CONTRACT.md` is the versioned contract:
   input, detection rules, each engine's algorithm, output, guarantees and runnable examples.
@@ -1110,6 +1115,7 @@ node tests/a11y-slim-fixtures.mjs  # the browser-snapshot engine
 node tests/listing-slim-fixtures.mjs  # the listing engine
 node tests/csv-slim-fixtures.mjs   # the csv engine
 node tests/xml-slim-fixtures.mjs   # the XML engine
+bash tests/pack-engines-sim.sh     # the npm package: pack script, then install, types and media in containers (SKIP without docker; REQUIRE_CONTAINERS=1 makes that red)
 node tests/slim-fixtures.mjs       # delivery end to end: every channel, --view, --prompt, --access, --report
 claude plugin test plugins/slim    # the module's kit tests
 bash tests/mods-sim.sh             # validate --strict + the kit tests per plugin (local only; needs claude)
@@ -1118,4 +1124,4 @@ bash tests/mods-sim.sh             # validate --strict + the kit tests per plugi
 ## Licence
 
 `plugins/slim/scripts/engines/json.cjs` and `plugins/slim/scripts/engines/log.cjs` are Apache-2.0
-ports; see [NOTICE](../../tests/parity/NOTICE).
+ports, and the JPEG codecs are BSD-3-Clause and Apache-2.0; see [NOTICE](scripts/engines/NOTICE).

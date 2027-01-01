@@ -961,16 +961,25 @@ done
 # ------------------------------------------------------- slim: engines vs delivery + evals --
 # The engines are an embeddable library: a file under engines/ that reaches the process, the
 # filesystem, the network or a timer is no longer requirable from a plain Node program, so the
-# boundary is held here by grep. CONTRACT.md is excluded — its microservice example uses `http`.
+# boundary is held here by grep. CONTRACT.md is excluded — its microservice example uses `http` — and so
+# is media-backend.cjs, the one file that runs programs; tests/slim-engines.mjs (EL) holds its own row.
 SLIM_DIR_P="$ROOT/plugins/slim"
 ENGINES="$SLIM_DIR_P/scripts/engines"
 for f in "$ENGINES/index.cjs" "$ENGINES/CONTRACT.md" "$ENGINES/html.cjs" "$ENGINES/media.cjs" "$ENGINES/spans.cjs" \
+         "$ENGINES/media-backend.cjs" "$ENGINES/package.json" "$ENGINES/NOTICE" "$ENGINES/LICENSE-APACHE" \
+         "$ROOT/scripts/pack-engines.cjs" \
          "$ENGINES/figma-nodes.cjs" "$ENGINES/jq.cjs" \
          "$SLIM_DIR_P/scripts/delivery/channels.cjs" "$SLIM_DIR_P/scripts/delivery/media.cjs" \
          "$SLIM_DIR_P/scripts/delivery/env.cjs" "$SLIM_DIR_P/scripts/delivery/view.cjs" "$SLIM_DIR_P/scripts/delivery/prompt.cjs" \
          "$ROOT/tests/slim-engines.mjs" "$ROOT/tests/html-slim-fixtures.mjs"; do
   if [ -f "$f" ]; then ok; else bad "exists-${f#$ROOT/}" "missing"; fi
 done
+if cmp -s "$ROOT/LICENSE" "$ENGINES/LICENSE"; then ok
+else bad slim-engines-license "plugins/slim/scripts/engines/LICENSE differs from the repo LICENSE"; fi
+# the engines' npm manifest is the only package.json the no-npm policy allows
+manifests="$(git -C "$ROOT" ls-files -co --exclude-standard plugins scripts tests | grep -E '(^|/)package\.json$')"
+if [ "$manifests" = "plugins/slim/scripts/engines/package.json" ]; then ok
+else bad one-package-json "expected only plugins/slim/scripts/engines/package.json, got: $(printf '%s' "$manifests" | tr '\n' ' ')"; fi
 # slim stands alone: the single-file compressors it was carved from live in fnd only, and nothing in
 # the plugin reads an fnd switch or names an fnd tool.
 for f in json-slim log-slim figma-node-slim adf-to-md adf-colors env-file; do
@@ -979,11 +988,11 @@ done
 fndref="$(grep -rnE 'FND_|plugin_fnd_' "$SLIM_DIR_P" 2>/dev/null)"
 if [ -z "$fndref" ]; then ok
 else bad slim-no-fnd-refs "plugins/slim names an fnd switch or tool: $(printf '%s' "$fndref" | head -3 | sed "s#$ROOT/##" | tr '\n' ' ')"; fi
-impure="$(grep -rnE --include='*.cjs' "\bprocess\.|require\(['\"](node:)?(fs|fs/promises|os|child_process|net|http|https|worker_threads|readline)['\"]\)|\bset(Timeout|Interval|Immediate)\b|\bglobalThis\b" "$ENGINES" 2>/dev/null)"
+impure="$(grep -rnE --include='*.cjs' --exclude=media-backend.cjs "\bprocess\.|require\(['\"](node:)?(fs|fs/promises|os|child_process|net|http|https|worker_threads|readline)['\"]\)|\bset(Timeout|Interval|Immediate)\b|\bglobalThis\b" "$ENGINES" 2>/dev/null)"
 if [ -z "$impure" ]; then ok
 else bad slim-engines-purity "engines/ reaches the host: $(printf '%s' "$impure" | head -3 | sed "s#$ROOT/##" | tr '\n' ' ')"; fi
 # the only modules an engine may load are crypto, zlib and its siblings
-foreign="$(grep -rnoE --include='*.cjs' "require\(['\"][^'\"]*['\"]\)" "$ENGINES" 2>/dev/null |
+foreign="$(grep -rnoE --include='*.cjs' --exclude=media-backend.cjs "require\(['\"][^'\"]*['\"]\)" "$ENGINES" 2>/dev/null |
            grep -vE "require\(['\"](node:)?(crypto|zlib)['\"]\)$|require\(['\"]\./([A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+(\.cjs)?['\"]\)$")"
 if [ -z "$foreign" ]; then ok
 else bad slim-engines-requires "engines/ requires beyond crypto/zlib + siblings: $(printf '%s' "$foreign" | head -3 | sed "s#$ROOT/##" | tr '\n' ' ')"; fi

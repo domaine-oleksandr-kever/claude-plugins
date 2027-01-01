@@ -5,13 +5,18 @@ a CLI, a hook on another harness. It takes one payload, decides what kind of dat
 with the algorithm for that kind, and returns the result as data. It never reads the environment,
 never touches the filesystem or the network, never starts a timer and never logs. Whatever has to be
 kept — the original, the rows a crush dropped — comes back in the result for the **caller** to store.
+One file is different: `media-backend.cjs` (§5a) runs programs and writes files, and no other engine
+file requires it. The folder is also the npm package `slim-engines` (§9).
 
 ```js
 import { compress, sniff, peek } from './engines/index.cjs';   // or: const { compress } = require(…)
 ```
 
 Dependency-free: Node built-ins only, and of those only `crypto` (content hashes) and `zlib` (the
-PNG codec). Every engine file requires nothing but `crypto`, `zlib` and its siblings.
+PNG codec). Every engine file requires nothing but `crypto`, `zlib` and its siblings. Only
+`media-backend.cjs` also requires `fs`, `path` and `child_process`, so a program that does not import
+it never loads them: `index.cjs`, `media.cjs`, `jq.cjs` and `spans.cjs` read no file and start no process.
+The types are in the `.d.cts` file beside each of these five files.
 
 ## 1. Input
 
@@ -21,7 +26,7 @@ One call: `compress(input, options)`.
 
 | field | type | meaning |
 |---|---|---|
-| `data` | `string \| Buffer \| object` | the payload. A Buffer is checked for binary magic bytes, then decoded as UTF-8. An object is serialized with `JSON.stringify` (a circular one is refused). |
+| `data` | `string \| Buffer \| object` | the payload. A Buffer is checked for binary magic bytes, then decoded as UTF-8. An object is serialized with `JSON.stringify` (a circular one is refused). Only a Buffer carries bytes: a plain `Uint8Array` is serialized as an object. |
 | `hint` | `{ mime?, filename?, source?, variables?, focus? }` | optional. Detection is content-based and never reads it. An engine may read documented fields: **figma-nodes** reads `variables` (the Figma `/v1/variables/local` payload, an object) and `filename` (a `<key>-<node>.nodes.json` name gives the file key); **text** reads `focus` (a question about the text, see **text**). A hint that is not a plain object is ignored. |
 
 `options` (all optional)
@@ -30,7 +35,7 @@ One call: `compress(input, options)`.
 |---|---|---|
 | `budgetBytes` | `null` | byte budget of the plain-text window (`null` → 12288). When set, html output is clipped to it too (body windowed first, links and scripts kept). |
 | `maxMs` | `5000` | wall-clock budget. `0` = none; a negative value = already expired (the deterministic way to test the budget path). Every engine checks it before it starts; json and log also between stages, html every 512 tokens, and figma discards a pass that ends late. Past it the input comes back as `passthrough` / `budget-exceeded`. A single regex or stage already running is not interrupted, so the overrun is bounded by that unit, not by `maxMs`. |
-| `engines` | all | allow-list of engine ids. A payload sniffed as another engine comes back `passthrough` / `engine-not-allowed`. |
+| `engines` | `null` | allow-list of engine ids (`null` → all). A payload sniffed as another engine comes back `passthrough` / `engine-not-allowed`. |
 | `engine` | `null` | run this engine and skip detection (the caller already knows the kind). |
 | `profile` | `'default'` | the only profile in v1. Anything else → `refused` / `bad-option`. |
 | `plainBytes` | `65536` | plain text at or under this size is never windowed (`passthrough` / `plain-gate`). |
@@ -41,7 +46,8 @@ One call: `compress(input, options)`.
 | `maxInputBytes` | `67108864` | larger input → `refused` / `too-large`. |
 | `marker` | `'handle'` | `'ccr'` reproduces Headroom's content-hash crush marker; parity tests only. |
 
-An option of the wrong type is `refused` / `bad-option`, with the field named in `warnings`.
+An option of the wrong type is `refused` / `bad-option`, with the field named in `warnings`. So is an
+option passed as an explicit `undefined` (`spillNames` apart): leave it out instead.
 
 ## 2. Detection
 
@@ -57,6 +63,8 @@ An option of the wrong type is `refused` / `bad-option`, with the field named in
    object whose non-empty `nodes` map holds, for every id, a `document` with a string `type`, at least
    one of them with `absoluteBoundingBox` or `children` — is `figma-nodes` (confidence 0.95, reason
    `figma-rest-nodes`). Anything else, including a `nodes` map with a null or document-less entry, is `json`.
+   `sniff()` answers `json` / `object` for every object passed as `data`, an Atlassian document too;
+   `compress()` serializes it first, so the same object runs the `adf` engine.
 4. **figma** — Figma design-context JSX: `data-node-id="`, `className="` and `var(--` each at least 3 times.
 5. **guards → text** — text no transforming engine may touch, checked in the first 64 KB:
    `diff` (two or more `diff --git` / `--- a/` / `+++ b/` / `@@ -n,n +n,n @@` lines), `test-output`
@@ -351,11 +359,23 @@ Passthrough reasons: `empty`, `engine-not-allowed`, `plain-gate`, `no-gain`, `no
 
 - **Deterministic**: the same input and options give the same result, byte for byte, apart from
   `stats.ms` — and, when `maxMs` is positive, apart from whether the budget elapsed. With `maxMs: 0`
-  the whole result except `stats.ms` is reproducible.
+  the whole result except `stats.ms` is reproducible, input that reaches the stack limit (next point) apart.
+- **Same text across platforms**: the same package version, input and options, with `maxMs: 0`, give the
+  same `text` on macOS arm64, Linux arm64 and Linux amd64. This was checked on Node 22. Focus matching and
+  lower-casing use the Unicode tables of Node, so another Node line can differ there. Media output (§5a)
+  depends on the backend and is outside this promise. Known exceptions:
+  - Input that reaches the stack limit. The platform, and the stack the caller already uses, decide between
+    a result and `passthrough` / `transform-error`. Known cases: nesting deeper than about 1,000 levels; a
+    focus window that keeps more than about 100,000 lines in one stretch, which needs `hint.focus` and a
+    `budgetBytes` far above the default; a lint report with more than about 100,000 summary lines, or that
+    many detail lines under one record.
+  - A linear gradient (figma-nodes) whose angle is within about 1e-12 of N.NN49999995 degrees, the edge
+    where its rounding turns. It can print 0.01 degree apart.
 - **Never throws**: bad input or options come back `refused` with a reason; an engine failure comes back
   `passthrough` / `transform-error`.
-- **No I/O**: no filesystem, network, environment, stdin/stdout, child processes or logging. `Date.now`
-  is read only for `maxMs` and `stats.ms`; no timers are started; no global is touched.
+- **No I/O** (`media-backend.cjs` excepted, §5a): no filesystem, network, environment, stdin/stdout,
+  child processes or logging. `Date.now` is read only for `maxMs` and `stats.ms`; no timers are started;
+  no global is touched.
 - **Memory**: about 6× the input at peak (the text, its parse, and the per-stage copies).
 
 ## 5a. Media planning (`media.cjs`, beside compress())
@@ -394,7 +414,7 @@ sips, ImageMagick, or the JS codecs below) runs the plan. It reads no file and r
     `maxFrames`; a clip longer than `everyS × maxFrames` widens the interval to
     `duration / maxFrames` so the frames span the whole clip. `scene: true` lists `maxFrames` slots with `t: null` and `interval: null` (the
     backend writes as many as the cuts give).
-  - missing or non-positive dimensions, or a video without a duration → `{ refused: 'no-probe' }`;
+  - no `name`, missing or non-positive dimensions, or a video without a duration → `{ refused: 'no-probe' }`;
     a kind other than image / video → `{ refused: 'not-media' }`.
 - `figureLine(bytesIn, bytesOut, frames)` → `media: <in> B → <out> B (-NN%) frames=N` (whole percent,
   `+` when the outputs outweigh the input): the figure of a video's frames.
@@ -406,9 +426,40 @@ sips, ImageMagick, or the JS codecs below) runs the plan. It reads no file and r
 - `sameLine(name, bytesIn, longEdge)` → `view <name>: <in> · <longEdge> px — fits, no copy`: the figure
   of a `same` image.
 
-The caller's `normalize()` (delivery/media.cjs) answers `backend: 'ffmpeg'|'sips'|'magick'|'js'`, the
-backend that measured and wrote the outputs. The JS backend runs pure codecs under `engines/codec/`
-(Buffer in, Buffer out, Node built-ins only):
+### The backend (`media-backend.cjs`)
+
+The one engine file with I/O: it reads the input, runs the plan with the first backend it finds and
+writes the outputs. It never throws. §9 says which program each media kind needs.
+
+`normalize(file, opts)` takes the plan options above (`longEdge`, `everyS`, `maxFrames`, `scene`,
+`maxBytes`) and:
+
+| option | default | meaning |
+|---|---|---|
+| `allowedOut` | required | the path the caller permits. It must equal the first output (`target()` in the output folder), else nothing is started or written. |
+| `env` | `process.env` | `PATH` finds the programs, `SLIM_MEDIA_BACKEND` forces one. The program gets this environment whole. |
+| `timeoutMs` | 30000 image, 100000 video | limit for the probe and the run together; the probe never gets more than 10 s of it. A program still running at the limit is stopped and the result is `refused`: `no-probe` in the probe, `backend-failed` in the run. The `js` backend is synchronous: it checks the limit only between steps, so a decode or encode already running is not interrupted. Past the limit it stops at the copy it has: a normal `compressed` result that can be over `maxBytes`. |
+| `outDir`, `outName` | the input's folder and stem | where the outputs go, and under which stem. |
+| `reuse` | `false` | write nothing: answer with the outputs of an earlier run that are newer than the input. |
+
+- Done → `{ decision, figure, text, kind, format, backend, bytesIn, bytesOut, frames, outputs: [{ path,
+  bytes, t? }], source?, scale? }`. `decision` is `compressed`, `passthrough` (a `same` image: the input is
+  its own output) or `cached` (`reuse`). `backend` (`ffmpeg`, `sips`, `magick`, `js`) is the one that
+  measured and wrote the outputs; `figure` is one of the figure lines above; `t` is a frame's second,
+  absent with `scene`; `source` and `scale` are the displayed size and the output's, `{ w, h }`, for an image
+  written or passed as itself.
+- Refused → `{ decision: 'refused', reason, figure, text, bytesIn, bytesOut: 0, frames: 0, outputs: [] }`,
+  plus `kind`, `format` and `backend` once they are known. `figure` and `text` are the message in one line.
+  Reasons: `unreadable`, `not-media`, `no-backend`, `write-denied`, `no-probe`, `copy-unfit`, `not-reused`,
+  `out-taken` (a link, or a folder holding files slim did not write), `backend-failed`, `error`, and the
+  codecs' `png-*` / `jpeg-*`.
+- Video frames go to a `<name>.frames` folder marked with the file `.slim-frames` (`FRAMES_MARK`). A
+  later run clears old frames only in a folder with that mark.
+- `backend(env)` → the backend a run would use, or `null`; `probe(backend, file, env)` → the facts a plan
+  needs, or `null`; `headOf(file)` → the first 64 bytes for `kindOf`, or `null`; `NO_BACKEND` is the
+  message of `no-backend`.
+
+The JS backend runs pure codecs under `engines/codec/` (Buffer in, Buffer out, Node built-ins only):
 
 - `png.cjs`: `decode(buf) → { w, h, rgb } | { refused: 'png-invalid'|'png-interlaced'|'png-too-large' }`
   (8-bit RGB, w·h·3 bytes; colour types 0/2/3/4/6 at any legal depth, 16-bit → high byte; alpha
@@ -485,14 +536,24 @@ where the data is, compresses each span with `compress()`, and splices the resul
 `Result.v` is the contract version. A new engine, a new option or a new result field is a minor change
 and keeps `v: 1`; changing the meaning or shape of an existing field bumps `v`. A new suffix inside an
 engine's rendered text is minor too: figma-nodes' `; modes …` on a bound value (slim 0.8.0) kept
-`v: 1`. Adding an engine is one file exporting `{ id, run(text, opts, ctx) }` (`ctx.deadline`, `ctx.part(kind, payload) → citePath`,
+`v: 1`.
+
+The package `slim-engines` (§9) has its own semver, apart from the plugin's. Its major is the contract
+version: `Result.v` 1 is package 1.x.y. What this section calls minor is a minor, and so is a new entry or
+export; any other released change is a patch. A change that breaks a caller anywhere in the package (an
+entry or export removed, a type narrowed, a higher Node floor) is a major, so it bumps `v` too. Rendered
+text may change in any version: a caller that stores output hashes pins the exact version. §5 says on which
+platforms one version gives the same text.
+A released archive is never replaced (§9). `tests/slim-engines.mjs` pins the major to `VERSION`.
+
+Adding an engine is one file exporting `{ id, run(text, opts, ctx) }` (`ctx.deadline`, `ctx.part(kind, payload) → citePath`,
 `ctx.hint` — the input's hint, `{}` when absent),
-one row in `registry.cjs` and one rule in `sniff.cjs`. The row is the only place the id is listed:
-`index.cjs` builds its dispatch and spill suffixes from it and exports the caller flags as `REGISTRY`
+one row in `registry.cjs`, one rule in `sniff.cjs` and the id in `index.d.cts`. The row is the only
+place the code lists the id: `index.cjs` builds its dispatch and spill suffixes from it and exports the caller flags as `REGISTRY`
 (`{ [id]: { ext, fit, stub, mcp } }` — `fit`: the engine honours `targetBytes`; `stub`: a caller with a
 size cap stubs a compressed text still over it instead of passing the original through; `mcp`: slim's
 MCP channel runs the engine on a text sniffed as its id, else sends that text the json route), and
-`tests/slim-engines.mjs` pins the id lists of slim's hooks module and types to it.
+`tests/slim-engines.mjs` pins `index.d.cts` and the id lists of slim's hooks module and types to it.
 
 ## 7. Examples
 
@@ -565,3 +626,86 @@ names one of these files (a sibling plugin's untrusted-content rule uses the sam
   engine's output (§3) and counts as already compact too.
 - A `<<slim stub>>` names its recovery as `mcp__slim__view({ path: <full> })` (with
   `jq: "<jq-path>"` in §5b's grammar for JSON) or a windowed Read (offset/limit) of the `full=` file.
+
+## 9. Install as a package
+
+This folder is also the npm package `slim-engines`. A release attaches its archive, and the install names
+the archive's address:
+
+```
+npm install https://github.com/domaine-oleksandr-kever/claude-plugins/releases/download/slim-engines-v<version>/slim-engines-<version>.tgz
+```
+
+The package is not on the npm registry, so install it by address only. `node scripts/pack-engines.cjs --out
+<dir>` makes the archive and prints its `sha512-…` hash, and the release notes carry that hash. npm writes the
+address and the hash to `package-lock.json`. Compare the two hashes once; after that `npm ci` refuses an
+archive that changed. So an asset is never replaced under an existing tag: a changed archive breaks every
+lockfile that pins it, and a fix is a new version (§6).
+
+The package needs Node 22 or later and has no dependencies. It has no install scripts, so it works with
+`npm ci --ignore-scripts`. It is CommonJS with types, and named imports
+work from ES modules. A TypeScript program needs `@types/node`, and `module` set to `nodenext` or
+`commonjs` (or a bundler).
+
+| entry | holds | file system, processes |
+|---|---|---|
+| `slim-engines` | `compress`, `sniff`, `peek`, `spans`, `jsonBlobs`, `VERSION`, `ENGINES`, `REGISTRY` | never |
+| `slim-engines/media` | media planning (§5a) | never |
+| `slim-engines/jq` | JSON narrowing (§5b) | never |
+| `slim-engines/spans` | data spans (§5c) | never |
+| `slim-engines/media-backend` | `normalize` and its helpers (§5a) | yes: `fs`, `child_process` |
+
+No other file is an entry; the codecs are not one either.
+
+Compress a file (`node compress.mts ticket.json`; Node 22.18 or later runs TypeScript as it is):
+
+<!-- example:package -->
+```ts
+import { readFileSync } from 'node:fs';
+import { compress } from 'slim-engines';
+
+const result = compress({ data: readFileSync(process.argv[2]) }, { maxMs: 0 });
+console.log(result.decision, result.stats.pct, result.text.length);
+```
+
+Resize a picture, or take frames from a recording (`node shrink.mts recording.mp4`):
+
+<!-- example:package-media -->
+```ts
+import path from 'node:path';
+import { kindOf, target } from 'slim-engines/media';
+import { headOf, normalize } from 'slim-engines/media-backend';
+
+const file = path.resolve(process.argv[2]);
+const head = headOf(file);
+const media = head && kindOf(head);
+const { dir, name, ext } = path.parse(file);
+const first = media && target({ kind: media.kind, name, ext: ext.slice(1) });
+if (first) {
+  const r = normalize(file, { allowedOut: path.join(dir, first) });
+  console.log(r.decision, r.figure, r.outputs.map((o) => o.path));
+}
+```
+
+The media backend installs nothing. It uses the first of these that it finds on `PATH`, and a failed run
+does not try the next one. `SLIM_MEDIA_BACKEND` (`ffmpeg`, `sips`, `magick` or `js`) forces one.
+
+| backend | needs | images | video (mp4, mov, webm, mkv, avi) |
+|---|---|---|---|
+| `ffmpeg` | `ffmpeg` and `ffprobe`; `scene: true` needs ffmpeg 5.1 or later | png, jpeg, gif, webp (still) | yes |
+| `sips` | macOS | png, jpeg, gif, webp; metadata stays in the copy | no |
+| `magick` | ImageMagick (`magick`, else `convert`) | png, jpeg, gif, webp | no |
+| `js` | nothing, always there | png up to 40 MP, not interlaced; jpeg up to 40 MP (about 25 MP for 4:4:4), no unsupported colour mode (§5a) | no |
+
+A video without `ffmpeg`, or a gif or webp with only the `js` backend, is refused as `no-backend`:
+`media: no backend (install ffmpeg)`.
+
+The `js` backend blocks the thread, and `timeoutMs` cannot interrupt it. A caller that must never run it
+passes `env: { ...process.env, SLIM_MEDIA_BACKEND: 'ffmpeg' }`. Then `ffmpeg` with `ffprobe` is the only
+backend: when one of the two is missing, `normalize` refuses with `no-backend`, writes nothing and never
+falls back to `js`. Spell the value exactly: an unknown one is ignored, and the first backend found runs. The
+caller reads the outcome from `backend`, `bytesOut`, `outputs` and, for an image, `scale` (`w`, `h`). Two
+options set the size: `longEdge` (px), and `maxBytes` for an image copy, which the last step (640 px, or the
+first fit when that is smaller) may still exceed (§5a). An image copy can be larger than its input and still
+be `compressed`: a still WebP went from 22,916 B to 48,054 B. A caller that wants a saving compares
+`bytesOut` with `bytesIn`.

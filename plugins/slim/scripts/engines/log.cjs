@@ -7,7 +7,7 @@
  * A JavaScript re-implementation of Headroom's LogCompressor + the log branch of its regex
  * ContentDetector.
  *   Headroom — https://github.com/headroomlabs-ai/headroom — Copyright 2025 Headroom Contributors.
- *   Licensed under the Apache License, Version 2.0 (see tests/parity/NOTICE for attribution).
+ *   Licensed under the Apache License, Version 2.0 (see NOTICE beside this file).
  * Ported from the Python shim (headroom/transforms/log_compressor.py — regexes/constants) with the
  * two Rust-only passes (flavor-aware stack-trace termination + runtime-frame collapse) taken from
  * crates/headroom-core/src/transforms/log_compressor.rs. Deliberate divergences from upstream:

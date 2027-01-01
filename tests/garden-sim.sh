@@ -329,10 +329,11 @@ if [ -f "$WF" ]; then ok; else bad ci-workflow "missing: $WF"; fi
 # write to this repository instead of failing.
 # `fail-fast: false` is pinned too: without it one red runner cancels the other, and "green on
 # macOS, red on Linux" is the finding this matrix exists to produce.
+# REQUIRE_CONTAINERS is pinned because without it the Linux jobs pass with the container rows skipped.
 for want in "macos-latest" "ubuntu-latest" "actions/checkout" "actions/setup-node" \
             "for f in tests/*.sh" "bash \"\$f\"" "for f in tests/*.mjs" "node \"\$f\"" \
             "garden-check.cjs" "gen-host-adapters.cjs --check" "permissions:" "contents: read" \
-            "fail-fast: false"; do
+            "fail-fast: false" "REQUIRE_CONTAINERS: \${{ runner.os == 'Linux' && '1' || '' }}"; do
   if grep -qF -- "$want" "$WF" 2>/dev/null; then ok
   else bad "ci-workflow-content" "tests.yml does not mention: $want"; fi
 done

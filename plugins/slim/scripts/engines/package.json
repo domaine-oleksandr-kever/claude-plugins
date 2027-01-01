@@ -1,0 +1,22 @@
+{
+  "name": "slim-engines",
+  "version": "1.0.0",
+  "description": "Content-aware compression of JSON, logs, HTML, Figma nodes, browser snapshots, tables and media before a model reads them",
+  "license": "MIT",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/domaine-oleksandr-kever/claude-plugins.git",
+    "directory": "plugins/slim/scripts/engines"
+  },
+  "engines": { "node": ">=22" },
+  "typesVersions": { "*": { "*": ["*.d.cts"] } },
+  "exports": {
+    ".": "./index.cjs",
+    "./media": "./media.cjs",
+    "./jq": "./jq.cjs",
+    "./spans": "./spans.cjs",
+    "./media-backend": "./media-backend.cjs"
+  },
+  "files": ["*.cjs", "*.d.cts", "codec/*.cjs", "CONTRACT.md", "NOTICE", "LICENSE-APACHE"]
+}

@@ -87,3 +87,15 @@ every node id.
 the eval at run time. `jql-nodes-ELC.json` is the only committed fixture of that size, because the
 delivery suite reads it as a file.
 
+
+## slim-engines-package
+
+`slim-engines-package/` holds the caller of the npm package `slim-engines` for
+`../pack-engines-sim.sh`. The suite runs `check.mts` in a container where the packed archive is
+installed, and only type-checks `types.mts` and `types-commonjs.cts`. The pictures and recordings it reads
+are made in the container (`check.mts png`, `ffmpeg`), so none is stored here.
+
+`gradients.json` is **synthetic**, script-built once: a Figma nodes response with 14 linear gradients, each
+aimed at the angle in its name, N.NN5 degrees. The last bits of `Math.atan2` differ per platform there.
+`../slim-engines.mjs` (`EN-gradient-angle`) pins the printed angles, and `../pack-engines-sim.sh` compares
+the hash of the text between the host and the container.

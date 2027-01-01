@@ -3,12 +3,13 @@
 // would: compress() / sniff() / peek() as pure functions, no environment, no temp dirs (except the
 // CONTRACT.md server example), maxMs:0 for determinism. Rows: ES sniff, EC compress, EG guarantees
 // (never throws, deterministic, never writes), EP parity against Headroom's fixtures, EF generators
-// equal the committed fixtures, EX the contract's example runs, EL the layer's purity, ER the engine
-// registry and the id lists outside the layer pinned to it, EN the
+// equal the committed fixtures, EX the contract's example runs, EL the layer's purity (media-backend.cjs
+// apart, which no other engine file loads), EK the npm manifest and its entries, ER the engine registry
+// and the id lists outside the layer pinned to it, EN the
 // figma-nodes engine on synthetic REST nodes responses, EM media planning, EI the JS PNG decoder, resize and JPEG encoder, EQ the jq narrowing the
 // view tool runs before an engine, ED the vendored JPEG decoder.
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import fs, { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, realpathSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -735,6 +736,10 @@ const EC = ecRows();
   eq('EN-key-from-name', [fn.keyFromName('/a/b/AbC123-1-2.nodes.json'), fn.keyFromName('AbC123-1-2.nodes.json'), fn.keyFromName('nodes.json'), fn.keyFromName(undefined)], ['AbC123', 'AbC123', '', '']);
   eq('EN-is-nodes', [fn.isNodesResponse(KITCHEN), fn.isNodesResponse({ nodes: {} }), fn.isNodesResponse(null), fn.isNodesResponse([KITCHEN])], [true, false, false, false]);
 
+  // Angles on a 0.01° rounding edge, where the last bits of Math.atan2 differ between macOS arm64, Linux arm64 and Linux amd64.
+  eq('EN-gradient-angle', compress({ data: fx('slim-engines-package/gradients.json') }, O).text.match(/[\d.]+(?=deg)/g),
+    ['15.02', '23.22', '109.09', '180.02', '194.58', '199.7', '200.56', '201.01', '202.63', '217.26', '248.72', '251.35', '256.08', '263.39']);
+
   // SPACE_BETWEEN: the gap is measured from the flow children's boxes, never read from itemSpacing.
   const kid = (i, x, y, w, extra = {}) => ({ id: `30:${i}`, name: `K${i}`, type: 'RECTANGLE', absoluteBoundingBox: box(x, y, w, 40), constraints: TL, fills: [], strokes: [], effects: [], ...extra });
   const between = (children, extra = {}) => fn.compact(nodesPayload({ id: '30:1', name: 'Row', type: 'FRAME', absoluteBoundingBox: box(0, 0, 1000, 200), constraints: TL,
@@ -1142,18 +1147,57 @@ eq('EF-app-log', gen('make-log.cjs') === APPLOG, true);
 eq('EF-jql-nodes', gen('make-jql-nodes.cjs') === fx('jql-nodes-ELC.json'), true);
 check('EF-orders-size', bytes(ORDERS) < 256 * 1024 && bytes(ORDERS) > 150 * 1024 && JSON.parse(ORDERS).orders.length === 240, String(bytes(ORDERS)));
 
-// EL — the layer is pure
+// EL — the layer is pure, except media-backend.cjs: every other file refuses to require it, so no other
+// entry can load fs, path or child_process
 {
   const banned = /\bprocess\.|require\(['"](node:)?(fs|fs\/promises|os|child_process|net|http|https|worker_threads|readline)['"]\)|\bset(Timeout|Interval|Immediate)\b|\bglobalThis\b/;
   const files = readdirSync(ENGINES).filter((f) => f.endsWith('.cjs'));
-  check('EL-files', ['index.cjs', 'registry.cjs', 'sniff.cjs', 'json.cjs', 'log.cjs', 'html.cjs', 'figma.cjs', 'figma-nodes.cjs', 'adf.cjs', 'media.cjs', 'jq.cjs', 'spans.cjs', 'text-window.cjs', 'util.cjs'].every((f) => files.includes(f)), files.join(' '));
+  check('EL-files', ['index.cjs', 'registry.cjs', 'sniff.cjs', 'json.cjs', 'log.cjs', 'html.cjs', 'figma.cjs', 'figma-nodes.cjs', 'adf.cjs', 'media.cjs', 'media-backend.cjs', 'jq.cjs', 'spans.cjs', 'text-window.cjs', 'util.cjs'].every((f) => files.includes(f)), files.join(' '));
   for (const f of files) {
     const src = readFileSync(path.join(ENGINES, f), 'utf8');
-    check(`EL-pure-${f}`, !banned.test(src), (banned.exec(src) || [])[0]);
     const reqs = [...src.matchAll(/require\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]);
-    check(`EL-requires-${f}`, reqs.every((r) => r === 'crypto' || /^\.\/[\w-]+\.cjs$/.test(r)), reqs.join(' '));
+    check(`EL-literal-requires-${f}`, (src.match(/\brequire\(/g) || []).length === reqs.length, 'a require() without a literal name');
+    if (f === 'media-backend.cjs') {
+      check(`EL-requires-${f}`, reqs.every((r) => ['fs', 'path', 'child_process'].includes(r) || /^\.\/(codec\/)?[\w-]+\.cjs$/.test(r)), reqs.join(' '));
+      continue;
+    }
+    check(`EL-pure-${f}`, !banned.test(src), (banned.exec(src) || [])[0]);
+    check(`EL-requires-${f}`, reqs.every((r) => r === 'crypto' || (/^\.\/[\w-]+\.cjs$/.test(r) && r !== './media-backend.cjs')), reqs.join(' '));
   }
   check('EL-contract-doc', readFileSync(path.join(ENGINES, 'CONTRACT.md'), 'utf8').includes('compress(input, options)'), 'CONTRACT.md');
+}
+
+// EK — the npm manifest: Node parses it on every relative require from this folder, so it must stay valid
+{
+  const pkg = JSON.parse(readFileSync(path.join(ENGINES, 'package.json'), 'utf8'));
+  eq('EK-package-name', [pkg.name, pkg.private], ['slim-engines', true]);
+  check('EK-package-major', /^\d+\.\d+\.\d+$/.test(pkg.version) && Number(pkg.version.split('.')[0]) === lib.VERSION, `${pkg.version} vs Result.v ${lib.VERSION}`);
+  eq('EK-package-no-install', Object.keys(pkg).filter((k) => k === 'scripts' || /dependencies/i.test(k)), []);
+  eq('EK-package-node', pkg.engines, { node: '>=22' });
+  // TypeScript 5 with `module: commonjs` reads no `exports`: it finds an entry's types by the entry's name
+  eq('EK-types-commonjs', pkg.typesVersions, { '*': { '*': ['*.d.cts'] } });
+  for (const f of pkg.files.filter((g) => !g.includes('*'))) check(`EK-files-${f}`, existsSync(path.join(ENGINES, f)), 'missing');
+  for (const [entry, target] of Object.entries(pkg.exports)) {
+    const file = path.join(ENGINES, target);
+    const types = file.replace(/\.cjs$/, '.d.cts');
+    check(`EK-entry-${entry}`, existsSync(file) && existsSync(types), target);
+    eq(`EK-types-by-name-${entry}`, target, entry === '.' ? './index.cjs' : `${entry}.cjs`);
+    const esm = await import(pathToFileURL(file));
+    eq(`EK-esm-${entry}`, Object.keys(require(file)).filter((k) => !(k in esm)), []);
+    const dts = readFileSync(types, 'utf8');
+    const declared = [...dts.matchAll(/^export (?:function|const) (\w+)/gm)].map((m) => m[1]);
+    const passedOn = [...dts.matchAll(/^export \{([^}]*)\}/gm)].flatMap((m) => m[1].split(',').map((n) => n.trim()));
+    eq(`EK-types-${entry}`, [...declared, ...passedOn].sort(), Object.keys(require(file)).sort());
+  }
+}
+
+// EK — the option names of index.d.cts are the option rows of CONTRACT.md §1
+{
+  const dts = readFileSync(path.join(ENGINES, 'index.d.cts'), 'utf8');
+  const fields = [...((/export interface Options \{([^}]*(?:\{[^}]*\}[^}]*)*)\n\}/.exec(dts) || [])[1] || '').matchAll(/^ {2}(\w+)\?:/gm)].map((m) => m[1]);
+  const doc = readFileSync(path.join(ENGINES, 'CONTRACT.md'), 'utf8');
+  const table = doc.slice(doc.indexOf('`options` (all optional)'), doc.indexOf('## 2. Detection'));
+  eq('EK-types-options', fields.sort(), [...table.matchAll(/^\| `(\w+)` \|/gm)].map((m) => m[1]).sort());
 }
 
 // ER — registry.cjs is the one engine table; the hooks module and the types cannot require it, so
@@ -1173,6 +1217,7 @@ check('EF-orders-size', bytes(ORDERS) < 256 * 1024 && bytes(ORDERS) > 150 * 1024
   const want = (...extra) => [...ids, ...extra].sort();
   eq('ER-node-hook', quoted((/export const ENGINES: readonly SlimEngine\[\] = \[([^\]]*)\]/.exec(src('hooks/mods/node-hook.ts')) || [])[1]), want('media', 'stub'));
   eq('ER-types', quoted((/export type SlimEngine = ([^\n]*)/.exec(src('types/index.d.ts')) || [])[1]), want('media', 'stub'));
+  eq('ER-package-types', quoted((/export type EngineId = ([^\n]*)/.exec(src('scripts/engines/index.d.cts')) || [])[1]), want());
   eq('ER-view', quoted((/export const VIEW_ENGINES = \[([^\]]*)\] as const/.exec(src('hooks/mods/view.ts')) || [])[1]), want('media'));
   // Every compressed result is spilled under its engine's suffix.
   for (const [data, engine] of [[JQL, 'json'], [APPLOG, 'log'], [ADF, 'adf']]) {

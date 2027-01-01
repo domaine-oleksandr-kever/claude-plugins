@@ -2,9 +2,9 @@
  * engines/index.cjs — slim's compression library: compress(), sniff(), peek().
  *
  * Embeddable anywhere Node runs (a microservice, a CLI, a hook on another harness): no plugin
- * context, no environment, no filesystem, no network, no timers. The contract is CONTRACT.md beside
- * this file; the typedefs below mirror it. A new engine is one file exporting { id, run(text, opts,
- * ctx) } plus one row in registry.cjs and one sniff rule in sniff.cjs.
+ * context, no environment, no filesystem, no network, no timers. The contract is CONTRACT.md and the
+ * types are index.d.cts, both beside this file. A new engine is one file exporting { id, run(text,
+ * opts, ctx) } plus one row in registry.cjs, one sniff rule in sniff.cjs and its id in index.d.cts.
  */
 'use strict';
 
@@ -13,52 +13,6 @@ const { sniff } = require('./sniff.cjs');
 const json = require('./json.cjs');
 const { ROWS } = require('./registry.cjs');
 const { spans, jsonBlobs } = require('./spans.cjs');
-
-/**
- * @typedef {string} EngineId                 an id of registry.cjs
- * @typedef {EngineId|'binary'|'none'} SniffEngine
- *
- * @typedef {object} Input
- * @property {string|Buffer|object} data      the payload; an object is serialized with JSON.stringify
- * @property {{mime?: string, filename?: string, source?: string, variables?: object, focus?: string}} [hint]  detection never reads it;
- *   figma-nodes reads `variables` and `filename`; text reads `focus` (a question about the text)
- *
- * @typedef {object} Options
- * @property {number|null} [budgetBytes=null]  text window budget (null → 12288); clips html output when set
- * @property {number} [maxMs=5000]             wall-clock budget; 0 = none, negative = already expired
- * @property {EngineId[]} [engines]            allow-list; a sniffed engine outside it → passthrough 'engine-not-allowed'
- * @property {EngineId} [engine]               run this engine and skip detection
- * @property {'default'} [profile='default']   anything else → refused 'bad-option'
- * @property {number} [plainBytes=65536]       text at or under this size is never windowed
- * @property {string} [spillDir='']            prefix of the paths the text cites for parts
- * @property {{original?: string, rows?: string, ids?: string}} [spillNames]  name prefixes per kind
- * @property {boolean} [trace=false]           fill stats.stages with the stages that changed bytes
- * @property {number|null} [targetBytes=null]  json/jsonl: a crushed body still above it is trimmed, then row-fitted;
- *   figma-nodes: a tree above it folds its deepest levels; lint: fewer locations per group;
- *   listing: lowers its fold threshold; a11y: fold → fold1 → prune → depth; csv: fewer rows, then samples;
- *   xml: fewer samples, then fold depth
- * @property {number} [maxInputBytes=67108864] larger input → refused 'too-large'
- * @property {'handle'|'ccr'} [marker='handle'] 'ccr' reproduces Headroom's crush hash (parity tests only)
- *
- * @typedef {object} Spill
- * @property {'original'|'rows'|'ids'} kind
- * @property {string} payload
- * @property {string} suggestedName            prefix + sha256(payload)[0,16] + '.json' (a part) or the engine's registry ext (the original)
- *
- * @typedef {object} Result
- * @property {1} v
- * @property {SniffEngine} engine
- * @property {'compressed'|'passthrough'|'refused'} decision
- * @property {string} [reason]
- * @property {string} [format]                 a diagnostic tag on a non-json passthrough
- * @property {string} text                     the compressed text, or the input as a string
- * @property {{bytesIn: number, bytesOut: number, pct: number, ms: number, stages: string[]}} stats
- * @property {Spill} [spill]                   the original, for the caller to store (compressed only)
- * @property {Spill[]} [parts]                 payloads the text cites by path (crush rows, Figma id map)
- * @property {{nodes: number, hidden: number, folded: number} | {hunks: {file: string, hunks: number, from: number, to: number}[], headers: {lines: number, from: number, to: number}|null}} [meta]  figma-nodes counters; a windowed diff: its hidden hunks and headers
- * @property {{lines_total: number, lines_hidden: number, bytes_hidden: number}} [window]
- * @property {string[]} warnings
- */
 
 const VERSION = 1;
 const ENGINES = Object.fromEntries(ROWS.map((r) => [r.id, r.module]));
@@ -124,9 +78,9 @@ const extOf = (engine) => (REGISTRY[engine] ? REGISTRY[engine].ext : '.txt');
 
 /**
  * Compress one payload. Never throws; never writes anything.
- * @param {Input} input
- * @param {Options} [options]
- * @returns {Result}
+ * @param {import('./index.cjs').Input} input
+ * @param {import('./index.cjs').Options} [options]
+ * @returns {import('./index.cjs').Result}
  */
 function compress(input, options) {
   const t0 = Date.now();

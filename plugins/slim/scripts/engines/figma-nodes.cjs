@@ -196,7 +196,8 @@ function aliasId(x) {
 // `to bottom`. It goes INSIDE the `…-gradient(…)` parens so it is part of the skeleton the fold key
 // compares — two banners differing only in gradient axis are two different styles, never one.
 // The handles are object-space coordinates (0,0 = top-left, y down), so the CSS angle is
-// atan2(dx, -dy); an axis-aligned vector is named rather than given in degrees.
+// atan2(dx, -dy); an axis-aligned vector is named rather than given in degrees. The last bits of
+// Math.atan2 differ per platform: 9 decimals first, so an angle on a 0.01° edge prints the same everywhere.
 function gradientGeometry(p) {
   const hs = Array.isArray(p.gradientHandlePositions) ? p.gradientHandlePositions : [];
   if (!hs.length) return '';
@@ -211,7 +212,10 @@ function gradientGeometry(p) {
     if (dx === 0 && dy === 0) dir = 'no axis';
     else if (dx === 0) dir = dy > 0 ? 'to bottom' : 'to top';
     else if (dy === 0) dir = dx > 0 ? 'to right' : 'to left';
-    else dir = `${fine(((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360)}deg`;
+    else {
+      const deg = ((Math.atan2(dx, -dy) * 180) / Math.PI + 360) % 360;
+      dir = `${fine(Math.round(deg * 1e9) / 1e9)}deg`;
+    }
     return `${dir} ${pt(a)}→${pt(b)}`;
   }
   // radial / angular / diamond: handle 0 is the centre, 1 and 2 the ends of the two axes

@@ -2,7 +2,8 @@
  * engines/registry.cjs — the one table of engines. index.cjs builds its dispatch and spill names from
  * it, slim's delivery reads the per-engine flags through index.cjs (REGISTRY), and
  * tests/slim-engines.mjs pins every literal id list outside this layer (the hooks module, the types)
- * to it. Adding an engine is one row here, its `<id>.cjs`, a rule in sniff.cjs and its tests.
+ * to it. Adding an engine is one row here, its `<id>.cjs`, a rule in sniff.cjs, the id in index.d.cts
+ * and its tests.
  */
 'use strict';
 

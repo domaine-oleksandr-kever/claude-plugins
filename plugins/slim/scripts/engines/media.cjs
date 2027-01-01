@@ -4,7 +4,7 @@
  * Not a compress() engine: media is binary and compress() refuses binary. This module only decides
  * — the kind from the leading bytes, the outputs (names, scale, frame count and interval) from the
  * probe facts a backend measured, and the figure line. Running a backend is the caller's job
- * (delivery/media.cjs). Pure.
+ * (media-backend.cjs). Pure.
  */
 'use strict';
 

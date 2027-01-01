@@ -1417,8 +1417,9 @@ const BASH = (stdout, extra = {}) => ({ stdout, stderr: '', interrupted: false, 
   ]);
 }
 
-// Cm — the media backend (delivery/media.cjs) with fake ffprobe / ffmpeg / sips: each row's PATH is
-// one fake bin dir only, so a real ffmpeg or macOS sips never runs. The fakes use shell builtins only.
+// Cm — the media backend (engines/media-backend.cjs, through delivery/media.cjs) with fake ffprobe /
+// ffmpeg / sips: each row's PATH is one fake bin dir only, so a real ffmpeg or macOS sips never runs.
+// The fakes use shell builtins only.
 {
   const require = createRequire(import.meta.url);
   const dm = require(path.join(SCRIPTS, 'delivery/media.cjs'));

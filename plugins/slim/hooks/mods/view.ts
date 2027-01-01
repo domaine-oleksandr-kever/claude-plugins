@@ -216,7 +216,7 @@ async function confirmed($: $, question: string): Promise<boolean> {
 const UNREAD = /has not been read yet|since (read|it was last read|this session read)/i
 /** The Write tool's refusals of a binary file, raised after the decider allowed the Write. */
 const BINARY = /is not valid UTF-8|has NUL bytes|UTF-16 big-endian/i
-/** The marker of a frames folder slim made (scripts/delivery/media.cjs keeps the same name). */
+/** The marker of a frames folder slim made (scripts/engines/media-backend.cjs keeps the same name). */
 const FRAMES_MARK = '.slim-frames'
 
 /**
