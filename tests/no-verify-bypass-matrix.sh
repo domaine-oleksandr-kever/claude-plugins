@@ -846,6 +846,7 @@ heredoc_cases() {
   mod_check block H43-write-sh          $'cat > deploy.sh <<\'EOF\'\ngit push --no-verify\nEOF'
   mod_check block H44-write-var         $'F=/tmp/x; cat > "$F" <<\'EOF\'\ngit push --no-verify\nEOF\nbash "$F"'
   mod_check block H45-makefile          $'cat > Makefile <<\'EOF\'\np:\n\tgit push --no-verify\nEOF\nmake p'
+  mod_check block H46-write-docker      $'cat > t.sh <<\'EOF\'\n#!/bin/sh\ngit push --no-verify\nEOF\ndocker run --rm -v $PWD:/s:ro alpine sh /s/t.sh'
   # a reader not known to be harmless counts as one that runs the body
   mod_check block H60-py-option-value   $'python3 -W ignore - <<\'EOF\'\nimport os; os.system("git push --no-verify")\nEOF'
   mod_check block H61-py-x-option       $'python3 -X utf8 - <<\'EOF\'\nimport os; os.system("git push --no-verify")\nEOF'

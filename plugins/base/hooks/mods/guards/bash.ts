@@ -10,12 +10,15 @@ import { logLine, markerPaths, pushEvent } from '../events.ts'
 import type { Disk } from '../events.ts'
 import { buildHookRun } from '../node-hook.ts'
 import { ATTRIBUTION_DENY, carriesAttribution } from './attribution.ts'
-import { withoutDataBodies } from './heredoc.ts'
+import { savesBody, withoutDataBodies } from './heredoc.ts'
 
 /** Every block of the script sits behind one of these words; a command naming none never spawns it. */
 const GIT_WORD = /git|commit|push|merge|pull|\sam/
 export const NO_VERIFY_FALLBACK =
   'Domaine convention (references/commit-message-format.md): git hooks are quality gates — never bypass them.'
+/** Added when the refused command saves a heredoc to a file: there may be no git command to re-run. */
+export const HEREDOC_HINT =
+  ' If those words are only text in a file this command writes, save that file with the Write or Edit tool in a call of its own, and run what needs it in a later call; never run such a script on a repository of this machine.'
 
 const events = atom({ plugin: 'base', key: 'events' } as const, [] as BaseEvent[])
 
@@ -58,7 +61,7 @@ async function domaineRepo($: $): Promise<boolean> {
   return false
 }
 
-/** The script's deny reason (exit 2, its stderr), else null; a spawn that fails or times out lets the call run. */
+/** The script's deny reason (exit 2, its stderr), with HEREDOC_HINT added when the command saves a heredoc to a file, else null; a spawn that fails or times out lets the call run. */
 async function noVerifyDeny($: $, raw: string): Promise<string | null> {
   let command = raw
   try {
@@ -75,7 +78,11 @@ async function noVerifyDeny($: $, raw: string): Promise<string | null> {
   )
   const run = await $.process.run(argv, init).catch(() => null)
   if (run?.exitCode !== 2) return null
-  return run.stderr.trim() || NO_VERIFY_FALLBACK
+  let hint = ''
+  try {
+    if (savesBody(raw)) hint = HEREDOC_HINT
+  } catch {}
+  return (run.stderr.trim() || NO_VERIFY_FALLBACK) + hint
 }
 
 export function registerBashGuards(on: On): void {

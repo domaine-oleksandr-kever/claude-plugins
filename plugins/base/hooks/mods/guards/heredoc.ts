@@ -619,6 +619,15 @@ export function withoutDataBodies(command: string): string {
   return [parsed ? replaced(command, parsed.bodies, dataBodies(command, parsed) ?? []) : command, ...gitLines(parsed?.all ?? pipelines(command))].join('\n')
 }
 
+const HOOK_PATH = /(?:\.husky|\.git\/+hooks)(?![\w.-])/i
+/** Whether the command saves a heredoc body to a file (`cat > f <<EOF`, `tee f <<EOF`); false where the parse is not certain
+ *  or a git hook's path is named: that file may be the hook itself. */
+export function savesBody(command: string): boolean {
+  const stages = parse(command)?.all.flat() ?? []
+  return !stages.some(s => [...s.words, ...s.writes].some(w => HOOK_PATH.test(w))) &&
+    stages.some(s => /^(?:cat|tee)$/.test(headOf(s.words)) && s.words.some(w => w.includes('\uE000')) && s.writes.some(toFile))
+}
+
 /** `s` split at each match of the sticky `sep` outside quotes (`'…'`, `"…"`, `$'…'`), backslash escapes and `#` comments;
  *  an unclosed quote fails closed to the plain split. */
 export function splitUnquoted(s: string, sep: RegExp): string[] {

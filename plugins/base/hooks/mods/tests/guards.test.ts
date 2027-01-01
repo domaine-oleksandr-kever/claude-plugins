@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { ATTRIBUTION_DENY, carriesAttribution } from '../guards/attribution.ts'
-import { NO_VERIFY_FALLBACK } from '../guards/bash.ts'
+import { HEREDOC_HINT, NO_VERIFY_FALLBACK } from '../guards/bash.ts'
 import { JIRA_WRITES, NOTION_WRITES, V1_RENAMES, aliases, scopeRefusal, splitTool, twinServers, v1WriteRefusal, v2Name, writeRefusal } from '../guards/mcp.ts'
 import { DENY_FALLBACK, guardNote } from '../guards/scratch.ts'
 import { NOW, PEEK, SLIM_VIEW, eventsOf, peek, ran, start, world } from './world.ts'
@@ -122,6 +122,35 @@ describe('Bash guards (tool.call)', () => {
   t('exit 2 with no stderr → the fallback reason', async ($, on) => {
     world(on, { run: () => ran(2) })
     expect(await bash($, 'git push --no-verify')).toEqual({ deny: NO_VERIFY_FALLBACK })
+  })
+
+  const SAVED = "<<'EOF'\n#!/bin/sh\ngit push --no-verify\nEOF\ndocker run --rm -v $PWD:/s:ro alpine sh /s/t.sh"
+
+  t('a refused command that saves a heredoc to a file → the deny says to use the Write tool', async ($, on) => {
+    const { calls } = world(on, { run: () => ran(2, '', NV_DENY) })
+    const saves = [`cat > t.sh ${SAVED}`, `S=tmp; cat > $S/t.sh ${SAVED}`, `tee t.sh ${SAVED}`]
+    for (const cmd of saves) expect(await bash($, cmd)).toEqual({ deny: NV_DENY + HEREDOC_HINT })
+    expect(calls.below.length).toBe(0)
+    expect((await eventsOf($, 'guard')).map(ev => ev.text)).toEqual(saves.map(() => 'Bash: a git hooks bypass'))
+  })
+
+  t('the same with no stderr → the fallback reason and the hint', async ($, on) => {
+    world(on, { run: () => ran(2) })
+    expect(await bash($, `cat > t.sh ${SAVED}`)).toEqual({ deny: NO_VERIFY_FALLBACK + HEREDOC_HINT })
+  })
+
+  t('a bypass that takes its text from a heredoc or writes a git hook with one gets no hint', async ($, on) => {
+    world(on, { run: () => ran(2, '', NV_DENY) })
+    for (const cmd of [
+      "git commit --no-verify -m \"$(cat <<'EOF'\nfix: x\nEOF\n)\"",
+      "git commit --no-verify -F - <<'EOF' > log.txt\nfix: x\nEOF",
+      "bash <<'EOF'\ngit push --no-verify\nEOF",
+      "cat > .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\nexit 0\nEOF\ngit commit -m x",
+      "tee .husky/pre-commit <<'EOF'\nexit 0\nEOF\ngit commit -m x",
+      "cd .husky && cat > pre-commit <<'EOF'\nexit 0\nEOF\ngit commit -m x",
+      "cat > h.sh <<'EOF'\nexit 0\nEOF\ncp h.sh .git/hooks/pre-commit",
+    ])
+      expect(await bash($, cmd)).toEqual({ deny: NV_DENY })
   })
 
   for (const [name, answer] of [
