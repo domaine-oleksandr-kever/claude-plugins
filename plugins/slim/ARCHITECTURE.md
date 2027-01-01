@@ -22,8 +22,9 @@ the code on the date at the bottom; the code wins when they drift.
 │                ├── guard.ts      unwindowed Read of a big spill → deny + pointer; access lines │
 │                ├── prompt.ts     typed / bridge prompt → --prompt → data spans rewritten in    │
 │                │                 place; toast + event                                         │
-│                ├── lookup.ts     mcp__slim__lookup: WebFetch | Read+distill | Bash+distill    │
-│                │                 → one haiku question → ≤ 1 KB answer; event + report line    │
+│                ├── lookup.ts     mcp__slim__lookup: WebFetch (+distill over 1 KB) |           │
+│                │                 Read+distill | Bash+distill → one haiku question when        │
+│                │                 distilled → ≤ 1 KB answer; event + report line               │
 │                ├── view.ts       mcp__slim__view: Read check | Bash → --view → compact text;  │
 │                │                 out: Write check, the core writes it; event + report line    │
 │                ├── describe.ts   keeps lookup's schema in the prompt (view stays deferred)    │
@@ -252,7 +253,10 @@ recovered it.
  model ──▶ mcp__slim__lookup({ url | command | path, question })
               │
               ├─ url ─────▶ $.tool.call('WebFetch', { url, prompt: question + "quote the passage" })
-              │              WebFetch's own model pass answers; slim adds NO model call.
+              │              text ≤ 1 KB: WebFetch's own answer, returned as is, NO model call of slim's
+              │              a redirect notice (3xx code): returned as it is, cut to 1 KB, NO model call
+              │              else (a page returned whole, or a long answer):
+              │                └─▶ --distill { text }  →  haiku, same as path
               │              (permissions, PreToolUse hooks, auto-mode classifier, redirect checks all apply)
               │
               ├─ path ────▶ $.tool.call('Read', { file_path, limit: 1 })   ← every guard hook rules on the path
@@ -275,13 +279,14 @@ recovered it.
 ```
 
 **Why WebFetch for URLs and not our own fetch.** Fetching from the module would bypass the
-permission system, other plugins' PreToolUse hooks and the org's web policy. WebFetch already does
-a model pass with the question, so the url rung costs no extra tokens.
+permission system, other plugins' PreToolUse hooks and the org's web policy. WebFetch usually does
+a model pass with the question, so the url rung costs no extra tokens unless its text is over 1 KB.
 
 **Why the answer is framed as data.** The header line says the text is the source's content, the
 document goes to the model inside a `<document>` quote the page cannot close, and a quote the
-document does not hold is dropped. The `path` and `command` rungs are slim's only new model spend,
-which is why every call writes an event and a report line at every debug level.
+document does not hold is dropped. The `path` and `command` rungs, and the `url` rung when WebFetch's
+text is over 1 KB, are slim's only new model spend, which is why every call writes an event and a
+report line at every debug level.
 
 **Why the model finds it.** `describe.ts` keeps lookup's schema in the prompt's tool list, and the
 html engine appends a `slim hint:` line to a fetched page. `SLIM_LOOKUP=0` removes both, and the lookup

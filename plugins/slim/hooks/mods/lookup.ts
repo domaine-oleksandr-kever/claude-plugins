@@ -1,8 +1,8 @@
 // mcp__slim__lookup: one question about a page, a command's output or a file, answered without the
 // whole document entering the context. A page goes through the caller's WebFetch itself (its permission rules,
-// hooks, classifier and redirect checks); a command's output or a file is distilled by the core and
-// asked of a small model, the only model spend slim adds. Every call writes a report line and a
-// slim.events entry.
+// hooks, classifier and redirect checks). A command's output, a file, or WebFetch text over 1 KB (a page it
+// returned whole, or a long answer) is distilled by the core and asked of a small model, the only model
+// spend slim adds. Every call writes a report line and a slim.events entry.
 import { atom, update } from 'claude-code'
 import type { EngineInterface, ModelUsage, On } from 'claude-code'
 import type { SlimEvent } from '../../types'
@@ -16,7 +16,7 @@ export const LOOKUP_TOOL = 'mcp__slim__lookup'
 export const LOOKUP_DESC =
   'Answer ONE question about a web page (url), a shell command\'s output (command) or a local file (path) without ' +
   'loading it into context: a page is asked through your own WebFetch tool, a subagent\'s included (url fails where ' +
-  'you have none), an output or a file is distilled by slim and asked of a ' +
+  'you have none), an output, a file or a long WebFetch result is distilled by slim and asked of a ' +
   'small model. Returns a short answer with an evidence quote (at most 1 KB). Use it instead of curl/cat when you ' +
   'need one fact; use WebFetch or Read when you need the content itself.'
 export const LOOKUP_SCHEMA = {
@@ -192,7 +192,7 @@ export const webFetchPrompt = (question: string) =>
   `${question}\n\nAnswer in at most three sentences, then quote verbatim the passage of the page that supports the answer.`
 
 /** WebFetch as a subagent's own call (its tools, not the session pool's), else the main conversation's `$.tool.call`. */
-async function answerUrl($: $, url: string, question: string, agentId: string | undefined): Promise<Outcome> {
+async function answerUrl($: $, url: string, question: string, model: string, agentId: string | undefined): Promise<Outcome> {
   const fail = (reason: string): Outcome => ({
     text: urlFailureText(reason),
     decision: 'failed', reason, rung: 'webfetch', engine: null, model: 'webfetch', tokens: null, bytesIn: 0,
@@ -208,11 +208,18 @@ async function answerUrl($: $, url: string, question: string, agentId: string | 
     return fail(`WebFetch failed: ${String((err as Error)?.message ?? err).slice(0, 120)}`)
   }
   if (w.deny !== undefined) return fail(w.deny)
-  const rec = (w.result ?? {}) as { result?: unknown }
+  const rec = (w.result ?? {}) as { result?: unknown; code?: unknown }
   const body = typeof rec.result === 'string' ? rec.result : String(w.text ?? '')
   if (w.isError === true) return fail(body.slice(0, 200) || 'WebFetch errored')
-  const text = `${HEADER}\n${cutBytes(body, RESULT_MAX - utf8Bytes(`${HEADER}\n`))}`
-  return { text, decision: 'answered', reason: null, rung: 'webfetch', engine: null, model: 'webfetch', tokens: null, bytesIn: utf8Bytes(body) }
+  // A 3xx code is WebFetch's notice of a redirect it did not follow: the caller needs its URL, so it is never distilled.
+  const isRedirect = typeof rec.code === 'number' && rec.code >= 300 && rec.code < 400
+  if (isRedirect || utf8Bytes(`${HEADER}\n${body}`) <= RESULT_MAX) {
+    const text = `${HEADER}\n${cutBytes(body, RESULT_MAX - utf8Bytes(`${HEADER}\n`))}`
+    return { text, decision: 'answered', reason: null, rung: 'webfetch', engine: null, model: 'webfetch', tokens: null, bytesIn: utf8Bytes(body) }
+  }
+  // WebFetch hands some pages back whole instead of answering, and no field says so: any other body over the cap is a document.
+  const doc = await distill($, { text: body, hint: { source: url } })
+  return typeof doc === 'string' ? fail(doc) : ask($, model, url, doc, question, 'webfetch')
 }
 
 async function answerPath($: $, path: string, question: string, model: string): Promise<Outcome> {
@@ -275,7 +282,7 @@ export function registerLookup(on: On): void {
     const t0 = await $.clock.now()
 
     const o = key === 'url'
-      ? await answerUrl($, src, question, e.agentId)
+      ? await answerUrl($, src, question, model, e.agentId)
       : key === 'path'
         ? await answerPath($, src, question, model)
         : await answerCommand($, src, question, model)

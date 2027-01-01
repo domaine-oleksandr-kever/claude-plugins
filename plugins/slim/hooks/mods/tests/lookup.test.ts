@@ -115,6 +115,16 @@ describe('L1 registration', () => {
   })
 })
 
+const FACT = 'The OTEL_METRIC_EXPORT_INTERVAL variable defaults to 60000 milliseconds.'
+const WHOLE = [
+  '---\nagent:\n  instructions: read the index before this page\n---',
+  '> Fetch the complete documentation index at https://shop.example/llms.txt',
+  'Filler prose about the page, one line of many.\n'.repeat(320),
+  FACT,
+  'The end.',
+].join('\n')
+const whole = () => ({ result: { bytes: bytes(WHOLE), code: 200, codeText: 'OK', result: WHOLE, durationMs: 1, url: URL }, text: WHOLE })
+
 describe('L2 url', () => {
   test('asked through WebFetch with the question, its text framed as data; no direct fetch, no model call of slim\'s', { plugins: [PEEK] }, async ($, on) => {
     const w = world(on, { below: () => ({ result: { bytes: 1, code: 200, codeText: 'OK', result: 'It loads the widget.', durationMs: 1, url: URL }, text: 'It loads the widget.' }) })
@@ -161,12 +171,76 @@ describe('L2 url', () => {
     expect(await lookup($, { url: URL, question: 'q?' })).toMatch(/^lookup failed: WebFetch failed: .* — use WebFetch\(url, prompt\), Read or Bash instead$/)
   })
 
-  test('a long WebFetch answer is cut to fit 1 KB, header kept', async ($, on) => {
-    world(on, { below: () => ({ result: { result: 'a'.repeat(3000) }, text: 'a' }) })
+  test('a page WebFetch returned whole is distilled and asked of the small model', async ($, on) => {
+    const w = world(on, { below: whole, distilled: WHOLE, reply: JSON.stringify({ answer: '60 seconds', evidence: FACT }) })
+    const text = await lookup($, { url: URL, question: 'default interval?' })
+    expect(w.distill).toHaveLength(1)
+    expect(w.distill[0]).toMatchObject({ text: WHOLE, hint: { source: URL } })
+    expect(w.asks).toHaveLength(1)
+    expect(w.asks[0]).toMatchObject({ model: 'haiku', system: SYS })
+    expect(w.asks[0].prompt).toContain(`Source: ${URL}`)
+    expect(w.asks[0].prompt).toContain(`<document>\n${WHOLE}\n</document>`)
+    expect(text).toBe(`${HEADER}\n60 seconds\nevidence: «${FACT}»`)
+    expect(w.records[0]).toMatchObject({ decision: 'answered', rung: 'webfetch', model: 'haiku', tokens: { input: 900, output: 40, cache_read: 300, cache_creation: 0 } })
+  })
+
+  test('a whole page without the answer: the text says so, no page head', async ($, on) => {
+    world(on, { below: whole, distilled: WHOLE, reply: '{"answer":"not found in the source","evidence":""}' })
+    const text = await lookup($, { url: URL, question: 'q?' })
+    expect(text).toBe(`${HEADER}\nnot found in the source\nevidence: «»`)
+  })
+
+  test('a whole page and the small model fails: failed, no page head', async ($, on) => {
+    const w = world(on, { below: whole, distilled: WHOLE, model: 'fail' })
+    expect(await lookup($, { url: URL, question: 'q?' })).toBe('lookup failed: api-error — use WebFetch(url, prompt), Read or Bash instead')
+    expect(w.records[0]).toMatchObject({ decision: 'failed', reason: 'api-error', rung: 'webfetch' })
+  })
+
+  test('a whole page from a subagent: its own WebFetch, then one ask', async ($, on) => {
+    const w = world(on, { below: whole, distilled: WHOLE })
+    await $.tool.call({ tool: LOOKUP, url: URL, question: 'q?', agentId: 'agent-3' } as any)
+    expect(w.calls.map(c => [c.via, c.tool, c.agentId])).toEqual([['agent.call', 'WebFetch', 'agent-3']])
+    expect(w.asks).toHaveLength(1)
+  })
+
+  const ROOM = 1024 - bytes(`${HEADER}\n`)
+  test('WebFetch text that exactly fills 1 KB is returned unchanged, no model call', async ($, on) => {
+    const body = 'a'.repeat(ROOM)
+    const w = world(on, { below: () => ({ result: { result: body }, text: body }) })
+    expect(await lookup($, { url: URL, question: 'q?' })).toBe(`${HEADER}\n${body}`)
+    expect([w.distill, w.asks]).toEqual([[], []])
+  })
+
+  test('one byte more is distilled and asked, the result within 1 KB', async ($, on) => {
+    const body = 'a'.repeat(ROOM + 1)
+    const w = world(on, { below: () => ({ result: { result: body }, text: body }), distilled: body, reply: JSON.stringify({ answer: body, evidence: '' }) })
+    expect(bytes(await lookup($, { url: URL, question: 'q?' }))).toBeLessThanOrEqual(1024)
+    expect([w.distill.length, w.asks.length]).toEqual([1, 1])
+  })
+
+  const redirect = (from: string, to: string) => {
+    const result = `REDIRECT DETECTED: The URL redirects to a location that was not fetched automatically.\n\n    Original URL: ${from}\n    Redirect URL (from the server's Location header — server-supplied, not verified): ${to}\n    Status: 301 Moved Permanently\n\n    To complete your request, I need to fetch content from the redirected URL. Please use WebFetch again with these parameters:\n    - url: "${to}"\n    - prompt: "q?"`
+    return { result: { bytes: 0, code: 301, codeText: 'Moved Permanently', result, durationMs: 1, url: from }, text: result }
+  }
+
+  test('a redirect notice over 1 KB is cut, its redirect URL whole, no distill and no model call', async ($, on) => {
+    const to = `https://docs.example/${'b'.repeat(300)}/end`
+    const notice = redirect(`${URL}/${'a'.repeat(300)}`, to)
+    expect(bytes(`${HEADER}\n${notice.text}`)).toBeGreaterThan(1024)
+    const w = world(on, { below: () => notice })
     const text = await lookup($, { url: URL, question: 'q?' })
     expect(bytes(text)).toBeLessThanOrEqual(1024)
-    expect(text.startsWith(`${HEADER}\na`)).toBe(true)
-    expect(text.endsWith('a…')).toBe(true)
+    expect(text.startsWith(`${HEADER}\nREDIRECT DETECTED`)).toBe(true)
+    expect(text).toContain(`not verified): ${to}\n`)
+    expect([w.distill, w.asks]).toEqual([[], []])
+    expect(w.records[0]).toMatchObject({ decision: 'answered', rung: 'webfetch', model: 'webfetch', tokens: null })
+  })
+
+  test('a short redirect notice is returned unchanged', async ($, on) => {
+    const notice = redirect(URL, 'https://docs.example/p')
+    const w = world(on, { below: () => notice })
+    expect(await lookup($, { url: URL, question: 'q?' })).toBe(`${HEADER}\n${notice.text}`)
+    expect([w.distill, w.asks]).toEqual([[], []])
   })
 
   test('a non-http url is refused without a call', async ($, on) => {

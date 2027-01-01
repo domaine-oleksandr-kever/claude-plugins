@@ -38,7 +38,7 @@ slim is a Claude Code hooks module (mods) and nothing else. Other hosts do not r
 runs as a classic hook. The hooks run wherever the plugin loads. The drawing (the ToolResult line,
 the ToolGroup suffix and the toast) shows in the terminal and the desktop app.
 
-Current release: **slim v0.17.11**.
+Current release: **slim v0.17.12**.
 
 ## Install
 
@@ -535,10 +535,13 @@ this advice does not apply to view: do not retry view on that file or write the 
 source into context:
 
 - `url` (http or https): slim asks WebFetch itself, with the question and a request to quote the
-  supporting passage. It returns WebFetch's answer. Every WebFetch rule applies: permissions, other
+  supporting passage. When WebFetch's answer fits 1 KB, slim returns it as it is, with no model call
+  of its own. WebFetch gives some pages back whole instead of answering. slim then distills that
+  text, or any longer answer, and asks the small model once. A notice of a redirect that WebFetch did
+  not follow is returned as it is, cut to 1 KB. Every WebFetch rule applies: permissions, other
   plugins' PreToolUse hooks, the auto-mode classifier, the org's web-fetch policy and WebFetch's own
-  redirect checks. slim adds no model call. When the auto-mode classifier gives WebFetch no verdict,
-  the failure opens with one line:
+  redirect checks. When the auto-mode classifier gives WebFetch no verdict, the failure opens with
+  one line:
   `URL lookups need a WebFetch verdict here — use WebSearch or ask the user to allow WebFetch`. It
   then leaves out the usual "use WebFetch, Read or Bash" advice.
   From a subagent slim makes the WebFetch call as that agent's own (`$.agent.call` with its id), so
@@ -570,9 +573,10 @@ the answer `(unverified …)`. A quote stitched from several lines (joined by a 
 or `; `) still counts when every piece of 12 or more characters is in the document. slim then shows
 it as those pieces joined with ` … `.
 
-**The cost is visible.** The `path` and `command` rungs are the only new spend that slim adds. So
-every lookup writes an event (`lookup: <question…> · haiku · 1.2k tok`) and a report line (channel
-`lookup`, rung, model, tokens) at every debug level. `--report` prints a `lookup:` total.
+**The cost is visible.** The only new spend that slim adds is the `path` and `command` rungs, and the
+`url` rung when WebFetch's text is over 1 KB. So every lookup writes an event
+(`lookup: <question…> · haiku · 1.2k tok`) and a report line (channel `lookup`, rung, model, tokens)
+at every debug level. `--report` prints a `lookup:` total.
 
 One hint points the model at lookup. When the HTML engine compressed a fetched page, slim adds one
 line before the stats line:
@@ -1014,8 +1018,8 @@ from the host through the module's spawn. The module reads the host's `bashOutpu
   there, never its bytes, so slim cannot resize it. Ask for `view { path }` on the file instead.
 - **@-mentioned source files and prose.** slim compresses only data files (see @-mentioned files). A
   large source file reaches the model as the host rendered it.
-- **Raw HTML from WebFetch.** WebFetch gives back its own model's answer, not the page. slim only
-  sees large answers.
+- **Raw HTML from WebFetch.** WebFetch gives back its own model's answer or, for some pages, the page
+  as markdown, not the raw HTML. slim only sees large results.
 - **Source JSON and files you edit through Read** — see the Read rules.
 - **A Read over the host's 256 KB size cap.** The host refuses it before slim sees a result; see the
   Read rules.
