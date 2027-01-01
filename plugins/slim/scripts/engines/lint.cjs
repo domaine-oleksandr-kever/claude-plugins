@@ -189,7 +189,11 @@ function render(p, groups, notes, k, filesMax) {
   for (const g of groups) {
     const one = g.messages.size === 1;
     out.push('', `${g.rule || '(no rule)'} (${g.level} ${commas(g.items.length)}) — ${one ? g.items[0].message : g.template}`);
-    for (const r of g.items.slice(0, k)) out.push(`  ${r.loc}${one ? '' : `  ${r.message}`}`, ...(r.detail || []).map((d) => `  ${d}`));
+    // Detail and summary lines are pushed one by one: push(...lines) overflows the stack past ~1e5 of them.
+    for (const r of g.items.slice(0, k)) {
+      out.push(`  ${r.loc}${one ? '' : `  ${r.message}`}`);
+      for (const d of r.detail || []) out.push(`  ${d}`);
+    }
     const rest = g.items.slice(k);
     if (rest.length) {
       const fc = fileCounts(rest, filesMax);
@@ -199,7 +203,9 @@ function render(p, groups, notes, k, filesMax) {
   if (notes.lines.length) {
     out.push('', `other output (${commas(notes.total)} line${notes.total === 1 ? '' : 's'}${notes.total > notes.lines.length ? `, ${notes.lines.length} shown` : ''}):`, ...notes.lines);
   }
-  out.push('', ...p.summary, `rules: ${commas(rules)} · files: ${commas(files)}`,
+  out.push('');
+  for (const s of p.summary) out.push(s);
+  out.push(`rules: ${commas(rules)} · files: ${commas(files)}`,
     'full list: Read the original windowed, or rerun the linter on one file');
   return out.join('\n');
 }

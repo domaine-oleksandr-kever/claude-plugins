@@ -487,11 +487,13 @@ function focusWindow(lines, budget, [fa, fb]) {
     hiddenBytes += n;
     out.push(`[slim: ${commas(y - x)} of ${commas(lines.length)} lines hidden (${commas(n)} B)]`);
   };
-  out.push(...lines.slice(0, h));
+  // No push(...slice): a call takes one stack slot per argument, and a kept stretch can be the whole budget.
+  const keep = (x, y) => { for (let i = x; i < y; i++) out.push(lines[i]); };
+  keep(0, h);
   gap(h, fa);
-  out.push(...lines.slice(fa, fb));
+  keep(fa, fb);
   gap(fb, t);
-  out.push(...lines.slice(t));
+  keep(t, lines.length);
   return { text: out.join('\n'), window: { lines_total: lines.length, lines_hidden: hiddenLines, bytes_hidden: hiddenBytes } };
 }
 

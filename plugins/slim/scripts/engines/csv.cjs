@@ -209,7 +209,7 @@ function tableLines(header, rows, picks) {
 
 function render(t, shown, samples) {
   const names = t.cols.map((c) => sample(c.name));
-  const pad = Math.min(24, Math.max(...names.map((n) => n.length)));
+  const pad = Math.min(24, names.reduce((m, n) => Math.max(m, n.length), 0));
   const n = t.rows.length;
   const picks = shown >= 6 ? t.picks : t.picks.slice(0, Math.min(shown, 3));
   const head = [

@@ -425,7 +425,7 @@ All rows live in `README.md` → Environment switches; `tests/readme-checks.sh` 
 
 | layer | suite | what it pins |
 |---|---|---|
-| engines | `tests/slim-engines.mjs` | contract shape, the engine registry and the id lists pinned to it, refusals, determinism, no fs writes, smart-crusher and log-compressor parity, purity grep, media planning, jq narrowing, prompt spans, the npm manifest, its entries and their types |
+| engines | `tests/slim-engines.mjs` | contract shape, the engine registry and the id lists pinned to it, refusals, determinism, no fs writes, flat input of 130,000 lines or columns, smart-crusher and log-compressor parity, purity grep, media planning, jq narrowing, prompt spans, the npm manifest, its entries and their types |
 | engines (package) | `tests/pack-engines-sim.sh` | `scripts/pack-engines.cjs` against a fake npm; in containers (SKIP without docker, red with `REQUIRE_CONTAINERS=1`, which CI sets on Linux): the archive's files, an install with no network, `npm ci --ignore-scripts` from its lockfile, equal output hashes (package, repository, host; gradient angles on a rounding edge included), `tsc`, the media backend without `ffmpeg` (also forced to it) and with it on png, jpeg, webp, gif, mp4, mov and webm, the plugin folder alone |
 | engines (html) | `tests/html-slim-fixtures.mjs` | the html engine on `tests/fixtures/page.html` and malformed markup |
 | engines (a11y) | `tests/a11y-slim-fixtures.mjs` | the a11y engine on `tests/fixtures/a11y-*.txt`: sniff, exact bytes, every ref kept or in a range, fit stages, the generator |

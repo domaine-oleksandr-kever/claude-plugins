@@ -365,10 +365,10 @@ Passthrough reasons: `empty`, `engine-not-allowed`, `plain-gate`, `no-gain`, `no
   lower-casing use the Unicode tables of Node, so another Node line can differ there. Media output (§5a)
   depends on the backend and is outside this promise. Known exceptions:
   - Input that reaches the stack limit. The platform, and the stack the caller already uses, decide between
-    a result and `passthrough` / `transform-error`. Known cases: nesting deeper than about 1,000 levels; a
-    focus window that keeps more than about 100,000 lines in one stretch, which needs `hint.focus` and a
-    `budgetBytes` far above the default; a lint report with more than about 100,000 summary lines, or that
-    many detail lines under one record.
+    a result and `passthrough` / `transform-error`. Known case: nesting deeper than about 1,000 levels.
+    One line with more than 2 to 3 million repeats of a short token (`[a] ` fields of a log line, escaped
+    pairs in a quoted a11y name) reaches the limit of the regular-expression engine instead. The text comes
+    back unchanged, as `transform-error` or, for the log line, as engine `none` / `empty`.
   - A linear gradient (figma-nodes) whose angle is within about 1e-12 of N.NN49999995 degrees, the edge
     where its rounding turns. It can print 0.01 degree apart.
 - **Never throws**: bad input or options come back `refused` with a reason; an engine failure comes back

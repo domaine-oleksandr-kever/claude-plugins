@@ -181,7 +181,7 @@ function render(trie, threshold, deadline) {
       const head = `${d.segs.length ? label(d.segs) : '(top level)'} (${counts})`;
       const full = [head, ...d.files.map((f) => `  ${f}`)];
       const hist = d.files.length > threshold ? `${head}: ${histogram(d.files, threshold ? EXAMPLES : 0)}` : null;
-      if (hist !== null && (!threshold || utf8(hist) < utf8(full.join('\n')))) { body.push(hist); folded += d.files.length; foldedDirs++; } else body.push(...full);
+      if (hist !== null && (!threshold || utf8(hist) < utf8(full.join('\n')))) { body.push(hist); folded += d.files.length; foldedDirs++; } else for (const l of full) body.push(l);
     }
     for (const k of kids) if (!visit(d.kids.get(k))) return false;
     return true;

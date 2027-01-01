@@ -91,7 +91,7 @@ function whole(expr) {
   if (expr.identity) return true;
   return expr.terms.every((t) => {
     if (t.ops.some((o) => typeof o === 'string')) return false;
-    const flat = [].concat(t.segs, ...t.ops);
+    const flat = [t.segs, ...t.ops].flat();
     return flat.length === 0 || (flat.length === 1 && flat[0] === null);
   });
 }

@@ -2,7 +2,7 @@
 // Suite for plugins/slim/scripts/engines/ — slim's compression library — exercised the way an embedder
 // would: compress() / sniff() / peek() as pure functions, no environment, no temp dirs (except the
 // CONTRACT.md server example), maxMs:0 for determinism. Rows: ES sniff, EC compress, EG guarantees
-// (never throws, deterministic, never writes), EP parity against Headroom's fixtures, EF generators
+// (never throws, deterministic, never writes, 130,000 flat lines or columns), EP parity against Headroom's fixtures, EF generators
 // equal the committed fixtures, EX the contract's example runs, EL the layer's purity (media-backend.cjs
 // apart, which no other engine file loads), EK the npm manifest and its entries, ER the engine registry
 // and the id lists outside the layer pinned to it, EN the
@@ -1005,6 +1005,9 @@ const EC = ecRows();
   eq('EQ-own-members-only', ['.constructor', '.__proto__', '.issues[0].constructor', '.issues.length', '.toString', '.issues[0].key.length'].map((e) => jq.narrow(T, e).reason), Array(6).fill('jq-miss'));
   eq('EQ-own-proto-key', jq.narrow('{"__proto__":{"a":1},"b":2}', '.__proto__.a').value, 1);
   eq('EQ-inherited-in-fan-misses', val('.issues[].constructor'), 'jq-miss');
+  let long = null;
+  try { long = jq.narrow(T, Array(130000).fill('.').join('|')).decision; } catch (e) { long = String(e); }
+  eq('EQ-long-pipe', long, 'whole');
   let threw = null;
   try { for (const g of [undefined, null, 42, '', '{', '[]']) for (const e of [undefined, '', '.a', '|', ',,']) jq.narrow(g, e); } catch (e) { threw = e; }
   check('EQ-never-throws', threw === null, String(threw));
@@ -1057,6 +1060,45 @@ const EC = ecRows();
   for (const n of names) fs[n] = saved[n];
   check('EG-no-fs-writes', threw === null && fail === failBefore && pass > before, String(threw));
   check('EG-spill-returned-not-written', again && again.jql.spill && again.jql.spill.payload === JQL, 'no spill in the result');
+}
+
+// EG — flat input of 130,000 lines or columns: a call that takes one argument for each overflows the stack near 120,000
+{
+  const N = 130000;
+  const run = (line, n = N) => Array(n).fill(line);
+  {
+    // Head, focus range and tail each keep at least N lines.
+    const gap = 50000;
+    const doc = [...run('x'), ...run('x', gap), 'needle', ...run('x'), 'needle', ...run('xxxxxx', gap + 2 * N)];
+    const r = compress({ data: doc.join('\n'), hint: { focus: 'needle' } }, { ...O, engine: 'text', budgetBytes: 12 * N });
+    const marks = r.text.split('\n').flatMap((l, i) => (l.startsWith('[slim: ') ? [[i, Number(l.match(/^\[slim: ([\d,]+) of/)[1].replace(/,/g, ''))]] : []));
+    const [[a, hidA], [b, hidB]] = marks.length === 2 ? marks : [[0, 0], [0, 0]];
+    eq('EG-flat-focus-window', [r.decision, a, b - a - 1, r.text.split('\n').length - b - 1 >= N], ['compressed', N, N + 2, true]);
+    const kept = [...doc.slice(0, a), ...doc.slice(a + hidA, a + hidA + b - a - 1), ...doc.slice(a + hidA + b - a - 1 + hidB)];
+    check('EG-flat-focus-window-verbatim', r.text.split('\n').filter((l) => !l.startsWith('[slim: ')).join('\n') === kept.join('\n'), 'a line was lost or moved');
+  }
+  const tsc = Array.from({ length: 1500 }, (_, i) => `src/f${i % 40}.ts(${i + 1},5): error TS2322: Type 'A${i % 7}' is not assignable to type 'B'.`);
+  // The report on N lines is the report on three of them with the run repeated.
+  for (const [name, input, line] of [
+    ['summary', (n) => [...tsc, ...run('Found 3 errors.', n)], 'Found 3 errors.'],
+    ['detail', (n) => [...tsc, 'src/z.ts(1,1): error TS9999: Deep.', ...run('  a      ', n)], '    a'],
+  ]) {
+    const [few, many] = [3, N].map((n) => compress({ data: input(n).join('\n') }, O));
+    eq(`EG-flat-lint-${name}`, [few.decision, few.text.split(line).length, many.decision, many.reason], ['compressed', 4, 'compressed', undefined]);
+    check(`EG-flat-lint-${name}-verbatim`, many.text === few.text.replace(run(line, 3).join('\n'), () => run(line).join('\n')), many.text.slice(0, 80));
+  }
+  {
+    // One name longer than all the others together makes the histogram the longer form: the directory stays listed.
+    const names = [...Array.from({ length: N }, (_, i) => `${i}.b`), `x.${'y'.repeat(12 * N)}`];
+    const r = compress({ data: [...names.map((n) => `d/${n}`), ...Array.from({ length: 50 }, (_, i) => `e/f${i}.js`)].join('\n') }, O);
+    eq('EG-flat-listing', [r.engine, r.decision, r.text.includes(`\n${names.map((n) => `  ${n}`).join('\n')}\n`)], ['listing', 'compressed', true]);
+  }
+  {
+    // The BOM hides the opening quote from the 64 KB scan, so the first name may be longer than the scan and the
+    // columns after it uncounted. That name also makes the input larger than one line per column.
+    const r = compress({ data: `\uFEFF"${'a, b, c\n'.repeat(7 * N)}"${',h'.repeat(N)}\nv,1` }, O);
+    eq('EG-flat-csv', [r.engine, r.decision, r.reason, r.text.split('\nh ').length - 1], ['csv', 'compressed', undefined, N]);
+  }
 }
 
 // EP — parity
