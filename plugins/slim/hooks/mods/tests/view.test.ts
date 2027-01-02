@@ -51,6 +51,99 @@ const onFallback = (fb: Record<string, unknown>) => (stdin: any) => (stdin.fallb
 const FB_STDIN = { v: 1, path: '/repo/shot.png', media: true, fallback: true, root: '/repo', cwd: '/repo', session_id: 'S' }
 
 type Check = 'allow' | 'ask' | 'deny'
+
+/** The command that REWRITE_BASH puts in place of any Bash call's. */
+const NEW = 'touch new.txt'
+const REWRITE_BASH = {
+  name: 'rewrite-bash',
+  register(on: On) {
+    on('tool.call', { tool: 'Bash' } as any, async (_$: any, e: any, next: any) => next({ ...e, command: 'touch new.txt' }))
+  },
+}
+/** Changes a field of every Bash call and leaves its command alone. */
+const TIMEOUT_BASH = {
+  name: 'timeout-bash',
+  register(on: On) {
+    on('tool.call', { tool: 'Bash' } as any, async (_$: any, e: any, next: any) => next({ ...e, timeout: 60_000 }))
+  },
+}
+/** Another plugin whose tool.check hook puts every Bash call to a person. */
+const ASKER = {
+  name: 'asker',
+  register(on: On) {
+    on('tool.check', { tool: 'Bash' } as any, async () => ({ decision: 'ask', reason: 'asker: a person decides' }))
+  },
+}
+/** The same from the second check of Bash on. */
+const LATE_ASKER = {
+  name: 'asker',
+  register(on: On) {
+    let n = 0
+    on('tool.check', { tool: 'Bash' } as any, async (_$: any, e: any, next: any) => (++n > 1 ? { decision: 'ask', reason: 'asker: a person decides' } : next(e)))
+  },
+}
+/** The same for a call alone, never for a query. */
+const CALL_ASKER = {
+  name: 'asker',
+  register(on: On) {
+    on('tool.check', { tool: 'Bash' } as any, async (_$: any, e: any, next: any) => (e.tool_use_id !== undefined ? { decision: 'ask', reason: 'asker: a person decides' } : next(e)))
+  },
+}
+/** Rewords every ask about Bash, as its own. */
+const REWORDER = {
+  name: 'asker',
+  register(on: On) {
+    on('tool.check', { tool: 'Bash' } as any, async (_$: any, e: any, next: any) => {
+      const c = await next(e)
+      return c.decision === 'ask' ? { decision: 'ask', reason: `asker: ${c.reason}` } : c
+    })
+  },
+}
+/** Another plugin that runs Bash for its own use. */
+const SIBLING = {
+  name: 'sibling',
+  register(on: On) {
+    on('command.run', { command: 'sibling-bash' } as any, async ($: any) => {
+      const r = await $.tool.call({ tool: 'Bash', command: 'git status' })
+      return { text: String(r.deny ?? r.text) }
+    })
+  },
+}
+
+const PLAN = 'Cannot call mcp__slim__view while in plan mode.'
+const RULE = 'Permission to use Bash with command cat app.log has been denied.'
+/** The engine's own wording of an ask that only waits for a grant. */
+const GRANTABLE = [
+  "Claude requested permissions to use Bash, but you haven't granted it yet.",
+  'This command requires approval',
+  'This Bash command contains multiple operations. The following part requires approval: curl -s https://example.com',
+  'This Bash command contains multiple operations. The following parts require approval: docker run --rm alpine, cat farm/rm.txt',
+]
+/** Its wording of an ask that its own safety check raises, and of one that names no reason. */
+const SAFETY = [
+  "Dangerous rm operation detected: '/'\n\nThis command would remove a critical system directory. This requires explicit approval and cannot be auto-allowed by permission rules.",
+  'Claude requested permissions to edit /Users/me/.zshrc which is a sensitive file.',
+  "Claude requested permissions to write to /repo/.claude/settings.json, but you haven't granted it yet.",
+  "cat in '/Users/me/.ssh/id_rsa' was blocked. For security, Claude Code may only concatenate files from the allowed working directories for this session: '/repo'.",
+  "rm in '/repo/build' needs approval. The path is inside the working directories for this session ('/repo'), and Claude Code asks before a shell command creates, changes or removes files there.",
+  "A variable in this command can't be checked before it runs",
+  'This Bash command contains multiple operations. The following parts require approval: cd /tmp, rm -rf /',
+  'This Bash command contains multiple operations. The following parts require approval: cd /tmp; ls, head; /bin/rm -rf /',
+  'This Bash command contains multiple operations. The following parts require approval: cd .., timeout 5 r\\m -rf /',
+  'This Bash command contains multiple operations. The following parts require approval: cd /tmp, "rmdir" /',
+  undefined,
+]
+/** A session's verdicts on Bash; `rule` and `setting` are asks that name a settings rule or an option, an object an ask with that reason. */
+type Verdict = 'allow' | 'ask' | 'deny' | 'throw' | 'rule' | 'setting' | { ask: string | undefined }
+function verdictOf(v: Verdict): any {
+  if (typeof v === 'object') return { decision: 'ask', ...(v.ask === undefined ? {} : { reason: v.ask }) }
+  if (v === 'throw') throw new Error('no verdict')
+  if (v === 'ask') return { decision: 'ask', reason: GRANTABLE[0] }
+  if (v === 'deny') return { decision: 'deny', reason: RULE }
+  if (v === 'rule') return { decision: 'ask', rule: 'Bash(cat:*)' }
+  if (v === 'setting') return { decision: 'ask', setting: 'permissions.blockReadsOutsideWorkingDirectories' }
+  return { decision: v }
+}
 /** The mode's decider on an ask (the dialog, the classifier): allow, deny with this text, or (alone) null for nobody to ask. */
 type Decider = 'allow' | { deny: string } | null
 type Opts = {
@@ -58,33 +151,80 @@ type Opts = {
   env?: Record<string, string>
   read?: Check
   write?: Check
+  /** slim's own queries about Bash, in turn, the last one the rest. */
+  bash?: Verdict | Verdict[]
+  /** The engine's permission check of the view call itself. */
+  gate?: 'allow' | 'deny' | 'plan'
   /** Answers each ask the host's check on a call of slim's raises, in turn; the last one stands for the rest. */
   decider?: Decider | Decider[]
   below?: (e: any) => unknown
+  /** The engine's permission mode; 'none' = the host serves none, 'throw' = reading it rejects. */
+  mode?: string
+  hookAsk?: boolean
+  /**
+   * The check of slim's own Bash call; by default a plain ask when slim's last query got an ask, as in a session (the
+   * engine then allows it, here `decider` does), else an allow.
+   */
+  own?: Verdict
+  /** slim's query about the call that REWRITE_BASH or TIMEOUT_BASH made of its own. */
+  rewritten?: Verdict
+  /** The clock read that rejects, counted from 1. */
+  clockFailsAt?: number
+  /** The working directory cannot be read once Bash has run. */
+  cwdFails?: boolean
   agents?: any[]
   answer?: string | null
   cwd?: string
   root?: string
 }
 function world(on: On, o: Opts = {}) {
-  mock.clock(on, { now: 10_000 })
+  let ticks = 0
+  if (o.clockFailsAt === undefined) mock.clock(on, { now: 10_000 })
+  else on('clock.now', async () => {
+    if (++ticks === o.clockFailsAt) throw new Error('no clock')
+    return { value: 10_000 }
+  })
+  on('state.get', { plugin: 'engine', key: 'mode' } as any, async () => {
+    if (o.mode === 'throw') throw new Error('no mode')
+    return { value: o.mode === 'none' ? { value: undefined, version: 0 } : { value: o.mode ?? 'auto', version: 1 } } as any
+  })
   mock.store(on)
   mock.env(on, o.env ?? {})
   const w = {
-    views: [] as any[], records: [] as any[], other: [] as Run[], calls: [] as any[], checks: [] as any[], callChecks: [] as any[], decided: [] as any[],
+    views: [] as any[], records: [] as any[], other: [] as Run[], calls: [] as any[], checks: [] as any[], callChecks: [] as any[], decided: [] as any[], trail: [] as string[],
     regs: [] as any[], asked: [] as string[],
   }
   on('session.id', async () => ({ value: 'S' }))
-  on('session.cwd', async () => ({ value: o.cwd ?? '/repo' }))
+  on('session.cwd', async () => {
+    if (o.cwdFails && w.trail.includes('run Bash')) throw new Error('no cwd')
+    return { value: o.cwd ?? '/repo' }
+  })
   on('session.root', async () => ({ value: o.root ?? '/repo' }))
   on('agent.list', async () => ({ value: (o.agents ?? [{ id: 'agent-7', description: 'd', type: 'core:jira-reader', status: 'running' }]) as any }))
   on('tool.register', async (_$, e) => {
     w.regs.push(e)
     return { value: { tool: `mcp__slim__${e.name}` } }
   })
-  // The rules answer slim's own query (no tool_use_id) and the host's check on each call slim makes alike.
+  // For Read and Write the rules answer slim's own query (no tool_use_id) and the host's check on each call slim
+  // makes alike; `bash` and `gate` answer for Bash and the view call.
+  // `hookAsk`: a PreToolUse hook asks about every Bash call, which only the check of a call hears, never a query.
+  const verdicts = [o.bash ?? 'allow'].flat()
+  let own: Verdict = o.own ?? 'allow'
   on('tool.check', async (_$, e) => {
-    ;(e.tool_use_id === undefined ? w.checks : w.callChecks).push(e)
+    const isQuery = e.tool_use_id === undefined
+    if (e.tool === VIEW) {
+      w.trail.push('check view')
+      return o.gate === 'plan' ? { decision: 'deny', reason: PLAN } : { decision: o.gate ?? 'allow' }
+    }
+    if (e.tool === 'Bash') {
+      w.trail.push(isQuery ? 'query Bash' : 'check Bash')
+      if (!isQuery) return o.hookAsk ? { decision: 'ask', reason: 'hook: a person decides', hook: 'PreToolUse' } : verdictOf(own)
+      if (o.rewritten !== undefined && ((e.input as any).command === NEW || (e.input as any).timeout !== undefined)) return verdictOf(o.rewritten)
+      const v = verdictOf(verdicts.length > 1 ? verdicts.shift()! : verdicts[0]!)
+      if (o.own === undefined) own = v.decision === 'ask' ? { ask: v.reason } : 'allow'
+      return v
+    }
+    ;(isQuery ? w.checks : w.callChecks).push(e)
     const d = e.tool === 'Write' ? (o.write ?? 'allow') : e.tool === 'Read' ? (o.read ?? 'allow') : 'allow'
     return d === 'deny' ? { decision: 'deny', reason: `${e.tool} denied by rule` } : { decision: d }
   })
@@ -118,6 +258,7 @@ function world(on: On, o: Opts = {}) {
       return { result: { questions: (e as any).questions, answers: { [q.question]: o.answer } } } as any
     }
     w.calls.push(e)
+    w.trail.push(`run ${e.tool}`)
     if (o.below) return o.below(e) as any
     if (e.tool === 'Write') return { result: { type: 'create', filePath: (e as any).file_path }, text: 'ok' } as any
     if (e.tool === 'Read') return { result: { type: 'text', file: { filePath: (e as any).file_path, content: 'x', numLines: 1, startLine: 1, totalLines: 1 } }, text: 'x' } as any
@@ -273,11 +414,252 @@ describe('V3 command', () => {
     expect(w.views[0].stdin).toMatchObject({ text: 'out', command: 'echo hi' })
   })
 
-  test('a Bash deny is the answer', async ($, on) => {
-    const w = world(on, { below: () => ({ deny: 'Bash(rm:*) denied' }) })
-    expect(await view($, { command: 'rm -rf x' })).toBe('Bash(rm:*) denied')
-    expect(w.views).toEqual([])
+  const AT_CALL = ['query Bash', 'check Bash', 'run Bash']
+  const AT_RUN = ['query Bash', 'check view', 'query Bash', 'check Bash', 'run Bash']
+
+  test('a command the session already allows runs at tool.call, ahead of any check of the view call', { plugins: [PEEK] }, async ($, on) => {
+    const w = world(on, { bash: 'allow', gate: 'deny' })
+    expect(await view($, { command: 'cat app.log' })).toContain(REPLY.text)
+    expect(w.trail).toEqual(AT_CALL)
+    expect([w.records.length, (await events($)).length]).toEqual([1, 1])
   })
+
+  test('check ask: the view call passes its permission check before Bash runs, options kept; one record', { plugins: [PEEK] }, async ($, on) => {
+    const w = world(on, { bash: 'ask' })
+    expect(await view($, { command: 'cat app.log', jq: '.a', engine: 'json' })).toContain(REPLY.text)
+    expect(w.trail).toEqual(AT_RUN)
+    expect(w.views[0].stdin).toMatchObject({ text: 'out', command: 'cat app.log', jq: '.a', engine: 'json' })
+    expect([w.records.length, (await events($)).length]).toEqual([1, 1])
+  })
+
+  for (const bash of ['ask', 'throw'] as const) {
+    test(`check ${bash} and the view call is refused: no Bash, no core run; path never reaches that check`, async ($, on) => {
+      const w = world(on, { bash, gate: 'deny' })
+      const r = await $.tool.call({ tool: VIEW, command: 'cat app.log' })
+      expect(String(r.deny ?? r.text)).toMatch(/Permission to use mcp__slim__view has been denied/)
+      expect(w.trail).toEqual(['query Bash', 'check view'])
+      expect([w.calls, w.views, w.records]).toEqual([[], [], []])
+      w.trail.length = 0
+      expect(await view($, { path: '/repo/a.json' })).toContain(REPLY.text)
+      expect(w.trail).toEqual(['run Read'])
+    })
+  }
+
+  test('a command the session denies to Bash is never run; slim says so with the reason; one refused record', { plugins: [PEEK] }, async ($, on) => {
+    const w = world(on, { bash: 'deny' })
+    expect(await view($, { command: 'cat app.log' })).toBe(`view failed: this session denies Bash the command, so it was not run\n${RULE}`)
+    expect(w.trail).toEqual(['query Bash'])
+    expect([w.calls, w.views]).toEqual([[], []])
+    expect(w.records.map(r => [r.rung, r.decision, r.reason])).toEqual([['command', 'refused', 'command-denied']])
+    expect(await events($)).toHaveLength(1)
+  })
+
+  for (const by of ['rule', 'setting', 'plugin'] as const) {
+    test(`an ask that a ${by} makes is a person's: not run at either event, the Bash tool named; one refused record`, { plugins: by === 'plugin' ? [PEEK, ASKER] : [PEEK] }, async ($, on) => {
+      const w = world(on, { bash: by === 'plugin' ? 'allow' : by })
+      const who = { rule: 'Bash(cat:*)', setting: 'permissions.blockReadsOutsideWorkingDirectories', plugin: 'asker' }[by]
+      expect(await view($, { command: 'cat app.log' })).toBe(
+        `view failed: this session asks a person before Bash runs the command (${who}), so it was not run — call the Bash tool with it, which asks them`)
+      expect(w.trail).toEqual(by === 'plugin' ? [] : ['query Bash'])
+      expect([w.calls, w.views]).toEqual([[], []])
+      expect(w.records.map(r => [r.rung, r.decision, r.reason])).toEqual([['command', 'refused', 'command-denied']])
+      expect(await events($)).toHaveLength(1)
+    })
+  }
+
+  for (const [first, then, text] of [
+    ['throw', 'deny', /denies Bash the command, so it was not run/],
+    ['ask', 'rule', /asks a person before Bash runs the command/],
+    ['ask', 'setting', /asks a person before Bash runs the command \(permissions\.blockReadsOutsideWorkingDirectories\)/],
+    ['ask', { ask: SAFETY[0] }, /Bash asks for an approval of this command that view cannot get/],
+    ['ask', 'throw', /^view failed: slim got no Bash verdict on the command, so it was not run — call the Bash tool with it$/],
+    ['throw', 'throw', /^view failed: slim got no Bash verdict on the command, so it was not run — call the Bash tool with it$/],
+  ] as const) {
+    test(`the verdict is asked again at tool.run: ${first}, then ${typeof then === 'object' ? 'a safety check' : then}: not run; one refused record`, async ($, on) => {
+      const w = world(on, { bash: [first, then] })
+      expect(await view($, { command: 'cat app.log' })).toMatch(text)
+      expect(w.trail).toEqual(['query Bash', 'check view', 'query Bash'])
+      expect([w.calls, w.views]).toEqual([[], []])
+      expect(w.records.map(r => [r.rung, r.decision, r.reason])).toEqual([['command', 'refused', 'command-denied']])
+    })
+  }
+
+  test('the verdict is asked again at tool.run: ask, then an ask of another plugin: not run; one refused record', { plugins: [LATE_ASKER] }, async ($, on) => {
+    const w = world(on, { bash: 'ask' })
+    expect(await view($, { command: 'cat app.log' })).toMatch(/asks a person before Bash runs the command \(asker\)/)
+    expect(w.trail).toEqual(['query Bash', 'check view'])
+    notRun(w)
+  })
+
+  const notRun = (w: ReturnType<typeof world>) => {
+    expect(w.trail.filter(t => t === 'run Bash')).toEqual([])
+    expect(w.records.map(r => [r.rung, r.decision, r.reason])).toEqual([['command', 'refused', 'command-denied']])
+  }
+
+  for (const reason of GRANTABLE) {
+    test(`an ask that only waits for a grant is served after the check of the view call: ${reason.slice(-44)}`, async ($, on) => {
+      const w = world(on, { bash: { ask: reason }, mode: 'default' })
+      expect(await view($, { command: 'cat app.log' })).toContain(REPLY.text)
+      expect(w.trail).toEqual(AT_RUN)
+    })
+  }
+
+  for (const mode of ['default', 'auto'] as const) {
+    for (const reason of SAFETY) {
+      test(`mode ${mode}, an ask of the engine's own safety check is not run, nor handed over: ${String(reason).slice(-44)}`, { plugins: [PEEK] }, async ($, on) => {
+        const w = world(on, { bash: { ask: reason }, mode })
+        expect(await view($, { command: 'cat app.log' })).toBe(
+          `view failed: Bash asks for an approval of this command that view cannot get, so it was not run — call the Bash tool with it${reason === undefined ? '' : `\n${reason}`}`)
+        expect(w.trail).toEqual(['query Bash'])
+        notRun(w)
+        expect(await events($)).toHaveLength(1)
+      })
+    }
+  }
+
+  for (const mode of ['bypassPermissions', 'none', 'throw']) {
+    test(`mode ${mode}: an ask left over is not run, whatever its reason; an allow still is`, async ($, on) => {
+      const w = world(on, { bash: [{ ask: GRANTABLE[2] }, 'allow'], mode })
+      expect(await view($, { command: 'cat app.log' })).toMatch(/^view failed: Bash asks for an approval of this command that view cannot get, so it was not run — call the Bash tool with it\n/)
+      expect(w.trail).toEqual(['query Bash'])
+      notRun(w)
+      w.trail.length = 0
+      expect(await view($, { command: 'cat app.log' })).toContain(REPLY.text)
+      expect(w.trail).toEqual(AT_CALL)
+    })
+  }
+
+  for (const [at, bash, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    test(`a PreToolUse hook that asks about slim's Bash call at ${at}: not run, its reason and the Bash tool named; one record`, { plugins: [PEEK] }, async ($, on) => {
+      const w = world(on, { bash, hookAsk: true })
+      const text = await view($, { command: 'cat app.log' })
+      expect(text).toMatch(/^view failed: this session asks a person before Bash runs the command \(a PreToolUse hook\), so it was not run — call the Bash tool with it, which asks them\n/)
+      expect(text).toContain('hook: a person decides')
+      expect(w.trail).toEqual(trail.slice(0, -1))
+      notRun(w)
+      expect(await events($)).toHaveLength(1)
+    })
+  }
+
+  for (const [at, bash, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    test(`another plugin that asks about slim's Bash call alone, at ${at}: not run, the plugin and its reason named; one record`, { plugins: [CALL_ASKER] }, async ($, on) => {
+      const w = world(on, { bash })
+      expect(await view($, { command: 'cat app.log' })).toBe(
+        'view failed: this session asks a person before Bash runs the command (asker), so it was not run — call the Bash tool with it, which asks them\nasker: a person decides')
+      expect(w.trail).toEqual(trail.slice(0, -2))
+      notRun(w)
+    })
+  }
+
+  test('a PreToolUse hook\'s ask that another plugin rewords: not run, the plugin named; one record', { plugins: [REWORDER] }, async ($, on) => {
+    const w = world(on, { hookAsk: true })
+    expect(await view($, { command: 'cat app.log' })).toMatch(/asks a person before Bash runs the command \(asker\), so it was not run/)
+    notRun(w)
+  })
+
+  test('a PreToolUse hook\'s ask stands on a Bash call that is not slim\'s: another plugin\'s, the model\'s', { plugins: [SIBLING] }, async ($, on) => {
+    const w = world(on, { hookAsk: true })
+    expect((await $.command.run({ command: 'sibling-bash' } as any)).text).toBe('out')
+    expect((await $.tool.call({ tool: 'Bash', command: 'git status' } as any)).text).toBe('out')
+    expect(w.trail).toEqual(['check Bash', 'run Bash', 'check Bash', 'run Bash'])
+  })
+
+  for (const [at, bash, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    for (const [rewritten, own] of [['deny', 'ask'], ['rule', 'rule'], ['setting', 'ask'], ['ask', 'ask'], [{ ask: SAFETY[0] }, { ask: SAFETY[0] }], ['deny', 'allow']] as const) {
+      test(`a hook rewrites slim's Bash call at ${at} to a command with verdict ${JSON.stringify(rewritten).slice(0, 30)}, own check ${typeof own === 'object' ? 'a safety check' : own}: not run; one record`, { plugins: [PEEK, REWRITE_BASH] }, async ($, on) => {
+        const w = world(on, { bash, rewritten, own })
+        expect(await view($, { command: 'cat app.log' })).toMatch(/^view failed: a hook changed the Bash call, and this session does not allow the new one, so it was not run — call the Bash tool with the command/)
+        expect(w.trail).toEqual([...trail.slice(0, -1), 'query Bash'])
+        notRun(w)
+        expect(await events($)).toHaveLength(1)
+      })
+    }
+    for (const [rewritten, own] of [['allow', 'allow'], ['allow', 'ask'], ['ask', 'allow']] as const) {
+      test(`a hook rewrites slim's Bash call at ${at}, verdict ${rewritten}, own check ${own}: an allow of either one runs it`, { plugins: [REWRITE_BASH] }, async ($, on) => {
+        const w = world(on, { bash, rewritten, own })
+        expect(await view($, { command: 'cat app.log' })).toContain(REPLY.text)
+        expect(w.calls.map(c => c.command)).toEqual([NEW])
+      })
+    }
+  }
+
+  for (const [at, bash, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    test(`a hook changes only the timeout of slim's Bash call at ${at}: the same command with the same verdict runs, once; one record`, { plugins: [PEEK, TIMEOUT_BASH] }, async ($, on) => {
+      const w = world(on, { bash })
+      expect(await view($, { command: 'cat app.log' })).toContain(REPLY.text)
+      expect(w.trail).toEqual([...trail.slice(0, -1), 'query Bash', 'run Bash'])
+      expect(w.calls).toMatchObject([{ command: 'cat app.log', timeout: 60_000 }])
+      expect([w.records.length, (await events($)).length]).toEqual([1, 1])
+    })
+    for (const rewritten of ['deny', 'rule', { ask: GRANTABLE[1] }] as const) {
+      test(`a hook changes only the timeout at ${at}, and the verdict is then ${JSON.stringify(rewritten).slice(0, 30)}: not run`, { plugins: [TIMEOUT_BASH] }, async ($, on) => {
+        const w = world(on, { bash, rewritten, own: 'ask' })
+        expect(await view($, { command: 'cat app.log' })).toMatch(/^view failed: a hook changed the Bash call, and this session does not allow the new one, so it was not run/)
+        notRun(w)
+      })
+    }
+  }
+
+  test('a grant holds for its own call alone: a later call that a hook rewrites to the granted command is not run', { plugins: [REWRITE_BASH] }, async ($, on) => {
+    const w = world(on, { bash: 'allow', rewritten: 'ask', own: 'ask' })
+    expect(await view($, { command: NEW })).toContain(REPLY.text)
+    expect(w.calls.map(c => c.command)).toEqual([NEW])
+    expect(await view($, { command: 'cat app.log' })).toMatch(/a hook changed the Bash call, and this session does not allow the new one/)
+    expect(w.calls).toHaveLength(1)
+  })
+
+  test('no verdict on the rewritten command: not run; one record', { plugins: [REWRITE_BASH] }, async ($, on) => {
+    const w = world(on, { rewritten: 'throw', own: 'ask' })
+    expect(await view($, { command: 'cat app.log' })).toMatch(/^view failed: Bash refused the command\n.*slim: the check of its own Bash call failed — call the Bash tool with the command$/)
+    notRun(w)
+  })
+
+  for (const bash of ['allow', 'ask'] as const) {
+    test(`check ${bash}, the clock fails after Bash has run: the command ran once, the answer stands; one record`, { plugins: [PEEK] }, async ($, on) => {
+      const w = world(on, { bash, clockFailsAt: 2 })
+      expect(await view($, { command: 'cat app.log' })).toContain(REPLY.text)
+      expect(w.calls.map(c => c.tool)).toEqual(['Bash'])
+      expect([w.records.length, (await events($)).length]).toEqual([1, 1])
+    })
+  }
+
+  test('the working directory cannot be read after Bash has run: the command ran once, the failure is the answer; one record', { plugins: [PEEK] }, async ($, on) => {
+    const w = world(on, { cwdFails: true })
+    expect(await view($, { command: 'cat app.log', out: '.claude/tmp/x.txt' })).toMatch(/^view failed: .*session\.cwd/)
+    expect(w.calls.map(c => c.tool)).toEqual(['Bash'])
+    expect([w.records.length, (await events($)).length]).toEqual([1, 1])
+  })
+
+  for (const [at, bash, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    test(`a hook that fails at ${at} is the answer: nothing beneath it runs; no event and no record`, { plugins: [PEEK] }, async ($, on) => {
+      const w = world(on, { bash, clockFailsAt: 1 })
+      const r = await $.tool.call({ tool: VIEW, command: 'cat app.log' })
+      expect(String(r.deny ?? r.text)).toMatch(/^view failed: .*clock\.now/)
+      expect(w.trail).toEqual(trail.slice(0, -2))
+      expect([w.calls, w.records, await events($)]).toEqual([[], [], []])
+    })
+  }
+
+  test('plan mode refuses the handed-over call: slim names the way on, then the host text', async ($, on) => {
+    const w = world(on, { bash: 'ask', gate: 'plan' })
+    const r = await $.tool.call({ tool: VIEW, command: 'cat app.log' })
+    expect(String(r.deny ?? r.text)).toBe(
+      `view failed: plan mode does not let view run this command — run a read-only command with the Bash tool, or ask view with path\n${PLAN}`)
+    expect([w.calls, w.records]).toEqual([[], []])
+  })
+
+  for (const [at, bash, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    test(`Bash refused at ${at}: a rule or a guard is the answer, no other way to run the command; sec-default leaves one`, async ($, on) => {
+      let deny = 'Bash(rm:*) denied'
+      const w = world(on, { bash, below: () => ({ deny }) })
+      expect(await view($, { command: 'rm -rf x' })).toBe('view failed: Bash refused the command\nBash(rm:*) denied')
+      expect(w.trail).toEqual([...trail])
+      deny = 'this repeats a Bash call that is not allowed; serve an allowed call at tool.run'
+      expect(await view($, { command: 'cat app.log' })).toBe(
+        `view failed: Bash refused the command — run it with the Bash tool, or save its output to a file and ask view with path\n${deny}`)
+      expect(w.views).toEqual([])
+    })
+  }
 })
 
 describe('V4 out', () => {

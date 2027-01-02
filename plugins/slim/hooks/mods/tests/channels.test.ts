@@ -392,6 +392,7 @@ describe('K13 lookup calls tools through slim untouched', () => {
   const distilled = () => ok(JSON.stringify({ v: 1, decision: 'compressed', engine: 'json', text: 'distilled', bytesIn: 200_000, bytesOut: 9 }))
   function lookupWorld(on: On, env: Record<string, string>) {
     const w = world(on, bash(json(200_000)), distilled, env)
+    on('tool.check', async () => ({ decision: 'allow' }))
     on('model.complete', async () => ({
       value: { isAnswered: true, text: '{"answer":"yes","evidence":"x"}', usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as any,
     }))

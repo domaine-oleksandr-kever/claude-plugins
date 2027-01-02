@@ -2,10 +2,12 @@
 // whole document entering the context. A page goes through the caller's WebFetch itself (its permission rules,
 // hooks, classifier and redirect checks). A command's output, a file, or WebFetch text over 1 KB (a page it
 // returned whole, or a long answer) is distilled by the core and asked of a small model, the only model
-// spend slim adds. Every call writes a report line and a slim.events entry.
+// spend slim adds. bash-check.ts rules on when a command may run. Every url, path or command call that slim
+// answers, a command it did not run included, writes a report line and a slim.events entry.
 import { atom, update } from 'claude-code'
-import type { EngineInterface, ModelUsage, On } from 'claude-code'
+import type { EngineInterface, ModelUsage, On, ToolCallInput, ToolCallResult } from 'claude-code'
 import type { SlimEvent } from '../../types'
+import { crashed, refusedText, registerBashCheck, serveCommand } from './bash-check'
 import { agentPrefix, lookupText, pushEvent } from './events'
 import { buildDistillRun, buildRecordRun, commandSource, parseDistill, utf8Bytes } from './node-hook'
 import { VIEW_DESC, VIEW_SCHEMA, mediaName } from './view'
@@ -241,18 +243,87 @@ async function answerPath($: $, path: string, question: string, model: string): 
   return typeof doc === 'string' ? fail(doc) : ask($, model, path, doc, question, 'path')
 }
 
-async function answerCommand($: $, command: string, question: string, model: string): Promise<Outcome> {
+/** `notRun`: the answer for a command the session does not let slim run, which is then not run. */
+async function answerCommand($: $, command: string, question: string, model: string, notRun?: string): Promise<Outcome> {
   const fail = (reason: string): Outcome =>
     ({ text: failureText(reason), decision: 'failed', reason, rung: 'command', engine: null, model, tokens: null, bytesIn: 0 })
+  if (notRun !== undefined) return { ...fail('command denied'), text: notRun }
   let b
   try {
     b = await $.tool.call({ tool: 'Bash', command } as never)
   } catch (err) {
     return fail(`Bash failed: ${String((err as Error)?.message ?? err).slice(0, 120)}`)
   }
-  if (b.deny !== undefined) return { ...fail('command denied'), text: b.deny }
+  if (b.deny !== undefined) return { ...fail('command denied'), text: refusedText('lookup', b.deny) }
   const doc = await distill($, { ...commandSource(b), hint: { source: command } })
   return typeof doc === 'string' ? fail(doc) : ask($, model, command, doc, question, 'command')
+}
+
+type Ask = { key: 'url' | 'command' | 'path'; src: string; question: string }
+
+/** The call's one source and its question, or the text that says what is wrong with them. */
+function askOf(e: ToolCallInput): Ask | string {
+  const a = e as unknown as Record<string, unknown>
+  const given = (['url', 'command', 'path'] as const).filter(k => typeof a[k] === 'string' && (a[k] as string).trim() !== '')
+  const question = typeof a.question === 'string' ? a.question.trim() : ''
+  if (given.length !== 1) return BAD_ARGS
+  if (!question) return NO_QUESTION
+  return { key: given[0]!, src: (a[given[0]!] as string).trim(), question }
+}
+
+/** Answers the call and writes its event and report line; `notRun` as in answerCommand(). */
+async function serve($: $, e: ToolCallInput, { key, src, question }: Ask, notRun?: string): Promise<{ result: string }> {
+  const model = (await $.env.get('SLIM_LOOKUP_MODEL'))?.trim() || 'haiku'
+  const t0 = await $.clock.now()
+
+  const o = key === 'url'
+    ? await answerUrl($, src, question, model, e.agentId)
+    : key === 'path'
+      ? await answerPath($, src, question, model)
+      : await answerCommand($, src, question, model, notRun)
+  let ms = 0
+  try {
+    ms = Math.max(0, (await $.clock.now()) - t0)
+  } catch {}
+  const bytesOut = utf8Bytes(o.text)
+
+  try {
+    if ((await $.env.get('SLIM_EVENT_LOG')) !== '0') {
+      const isSub = e.agentId !== undefined
+      const listed = isSub ? await agentType($, e.agentId!) : undefined
+      const total = o.tokens ? inTokens(o.tokens) + o.tokens.output : null
+      const text = lookupText(agentPrefix(listed, isSub), question, o.model, total, o.decision === 'answered' ? undefined : (o.reason ?? o.decision))
+      const atMs = await $.clock.now()
+      const ev: SlimEvent = {
+        v: 1, atMs, kind: 'lookup', text, src: 'slim', tool: LOOKUP_TOOL,
+        ...(isSub ? { agentType: listed ?? 'agent' } : {}),
+        ms, model: o.model,
+        tokens: o.tokens ? { input: inTokens(o.tokens), output: o.tokens.output } : null,
+        answered: o.decision === 'answered',
+      }
+      await update($, EVENTS, l => pushEvent(l, ev))
+    }
+  } catch {}
+  try {
+    const rec = {
+      src: 'slim', channel: 'lookup', entry: 'mod', tool: LOOKUP_TOOL, tool_use_id: e.tool_use_id,
+      decision: o.decision, reason: o.reason, rung: o.rung, engine: o.engine, model: o.model, tokens: o.tokens,
+      bytes_in: o.bytesIn, bytes_out: bytesOut,
+      pct: o.bytesIn > 0 ? Math.round((1 - bytesOut / o.bytesIn) * 1000) / 10 : 0,
+      stages: [], spill: null, ms,
+    }
+    const { argv, init } = buildRecordRun($.plugin.root, rec)
+    await $.process.run(argv, init)
+  } catch {}
+  return { result: o.text }
+}
+
+/** A lookup call at tool.call (with `next`) or at tool.run, which only a `command` handed over by serveCommand() reaches. */
+async function handle($: $, e: ToolCallInput, next?: () => Promise<ToolCallResult>): Promise<ToolCallResult> {
+  const a = askOf(e)
+  if (typeof a === 'string') return { result: a }
+  if (a.key !== 'command') return serve($, e, a)
+  return serveCommand($, 'lookup', a.src, notRun => serve($, e, a, notRun), next)
 }
 
 export function registerLookup(on: On): void {
@@ -270,53 +341,11 @@ export function registerLookup(on: On): void {
     return next(e)
   })
 
-  on('tool.call', { tool: LOOKUP_TOOL }, async ($, e) => {
-    const a = e as unknown as Record<string, unknown>
-    const given = (['url', 'command', 'path'] as const).filter(k => typeof a[k] === 'string' && (a[k] as string).trim() !== '')
-    const question = typeof a.question === 'string' ? a.question.trim() : ''
-    if (given.length !== 1) return { result: BAD_ARGS }
-    if (!question) return { result: NO_QUESTION }
-    const key = given[0]!
-    const src = (a[key] as string).trim()
-    const model = (await $.env.get('SLIM_LOOKUP_MODEL'))?.trim() || 'haiku'
-    const t0 = await $.clock.now()
+  registerBashCheck(on)
 
-    const o = key === 'url'
-      ? await answerUrl($, src, question, model, e.agentId)
-      : key === 'path'
-        ? await answerPath($, src, question, model)
-        : await answerCommand($, src, question, model)
-    const ms = Math.max(0, (await $.clock.now()) - t0)
-    const bytesOut = utf8Bytes(o.text)
+  on('tool.call', { tool: LOOKUP_TOOL }, async ($, e, next) => handle($, e, () => next(e)))
+    .catch((_$, e, next) => (next.called ? next(e) : crashed('lookup', next.error.message)))
 
-    if ((await $.env.get('SLIM_EVENT_LOG')) !== '0') {
-      try {
-        const isSub = e.agentId !== undefined
-        const listed = isSub ? await agentType($, e.agentId!) : undefined
-        const total = o.tokens ? inTokens(o.tokens) + o.tokens.output : null
-        const text = lookupText(agentPrefix(listed, isSub), question, o.model, total, o.decision === 'answered' ? undefined : (o.reason ?? o.decision))
-        const atMs = await $.clock.now()
-        const ev: SlimEvent = {
-          v: 1, atMs, kind: 'lookup', text, src: 'slim', tool: LOOKUP_TOOL,
-          ...(isSub ? { agentType: listed ?? 'agent' } : {}),
-          ms, model: o.model,
-          tokens: o.tokens ? { input: inTokens(o.tokens), output: o.tokens.output } : null,
-          answered: o.decision === 'answered',
-        }
-        await update($, EVENTS, l => pushEvent(l, ev))
-      } catch {}
-    }
-    try {
-      const rec = {
-        src: 'slim', channel: 'lookup', entry: 'mod', tool: LOOKUP_TOOL, tool_use_id: e.tool_use_id,
-        decision: o.decision, reason: o.reason, rung: o.rung, engine: o.engine, model: o.model, tokens: o.tokens,
-        bytes_in: o.bytesIn, bytes_out: bytesOut,
-        pct: o.bytesIn > 0 ? Math.round((1 - bytesOut / o.bytesIn) * 1000) / 10 : 0,
-        stages: [], spill: null, ms,
-      }
-      const { argv, init } = buildRecordRun($.plugin.root, rec)
-      await $.process.run(argv, init)
-    } catch {}
-    return { result: o.text }
-  })
+  on('tool.run', { tool: LOOKUP_TOOL }, async ($, e) => handle($, e))
+    .catch((_$, _e, next) => crashed('lookup', next.error.message))
 }

@@ -1,12 +1,14 @@
 // mcp__slim__view: a big local file or a command's output shown compactly, by the same engines the
 // channels use, without the whole source entering the context. A path is ruled on by a one-line Read
-// through the host and a command runs through Bash, so permission rules and every guard decide on each;
+// through the host and a command runs through Bash, so permission rules and every guard decide on each
+// (bash-check.ts rules on when a command may run);
 // `out` is ruled on by a Write check and written by the core. An image or a video is resized by the core's
 // media backend beside the input, once the host's Read and Write rules, or the mode's decider, allow it;
 // an image whose copy they deny there gets it in slim's spill root.
 import { atom, update } from 'claude-code'
-import type { EngineInterface, On } from 'claude-code'
+import type { EngineInterface, On, ToolCallInput, ToolCallResult } from 'claude-code'
 import type { SlimEvent } from '../../types'
+import { crashed, refusedText, serveCommand } from './bash-check'
 import { agentPrefix, pushEvent, viewText } from './events'
 import { passImage } from './guard'
 import { buildRecordRun, buildViewRun, commandSource, parseView, textKey, utf8Bytes } from './node-hook'
@@ -387,55 +389,91 @@ async function viewCommand($: $, command: string, a: Record<string, string>): Pr
   } catch (err) {
     return refused('command', 'bash-failed', `view: Bash failed (${errText(err)})`)
   }
-  if (b.deny !== undefined) return refused('command', 'command-denied', b.deny)
+  if (b.deny !== undefined) return refused('command', 'command-denied', refusedText('view', b.deny))
   return coreOut($, 'command', { ...commandSource(b), command }, a)
 }
 
-export function registerView(on: On): void {
-  on('tool.call', { tool: VIEW_TOOL }, async ($, e) => {
-    const args = e as unknown as Record<string, unknown>
-    const str = (k: string) => (typeof args[k] === 'string' && (args[k] as string).trim() !== '' ? (args[k] as string).trim() : undefined)
-    if (args.url !== undefined) return { result: noUrlText((await $.env.get('SLIM_LOOKUP')) !== '0') }
-    const path = str('path')
-    const command = str('command')
-    if ((path === undefined) === (command === undefined)) return { result: BAD_ARGS }
-    const engine = str('engine')
-    if (engine !== undefined && !(VIEW_ENGINES as readonly string[]).includes(engine)) {
-      return { result: `view: unknown engine '${engine.slice(0, 32)}' — one of ${VIEW_ENGINES.join(', ')}` }
-    }
-    const a: Record<string, string> = {}
-    for (const k of ['jq', 'out'] as const) { const v = str(k); if (v !== undefined) a[k] = v }
-    if (engine !== undefined) a.engine = engine
-    const t0 = await $.clock.now()
+type Ask = { key: 'path' | 'command'; src: string; a: Record<string, string> }
 
-    const o = path !== undefined ? await viewPath($, path, a) : await viewCommand($, command!, a)
-    const text = replyText(o)
-    const ms = Math.max(0, (await $.clock.now()) - t0)
+/** The call's one source and its options, or the text that says what is wrong with them. */
+async function askOf($: $, e: ToolCallInput): Promise<Ask | string> {
+  const args = e as unknown as Record<string, unknown>
+  const str = (k: string) => (typeof args[k] === 'string' && (args[k] as string).trim() !== '' ? (args[k] as string).trim() : undefined)
+  if (args.url !== undefined) return noUrlText((await $.env.get('SLIM_LOOKUP')) !== '0')
+  const path = str('path')
+  const command = str('command')
+  if ((path === undefined) === (command === undefined)) return BAD_ARGS
+  const engine = str('engine')
+  if (engine !== undefined && !(VIEW_ENGINES as readonly string[]).includes(engine)) {
+    return `view: unknown engine '${engine.slice(0, 32)}' — one of ${VIEW_ENGINES.join(', ')}`
+  }
+  const a: Record<string, string> = {}
+  for (const k of ['jq', 'out'] as const) { const v = str(k); if (v !== undefined) a[k] = v }
+  if (engine !== undefined) a.engine = engine
+  return path !== undefined ? { key: 'path', src: path, a } : { key: 'command', src: command!, a }
+}
 
+/** Answers the call and writes its event and report line; `notRun` is the answer for a command the session does not let slim run. */
+async function serve($: $, e: ToolCallInput, { key, src, a }: Ask, notRun?: string): Promise<{ result: string }> {
+  const t0 = await $.clock.now()
+
+  let o: Outcome
+  try {
+    o = notRun !== undefined
+      ? refused('command', 'command-denied', notRun)
+      : key === 'path' ? await viewPath($, src, a) : await viewCommand($, src, a)
+  } catch (err) {
+    o = refused(key, 'failed', `view failed: ${errText(err)}`)
+  }
+  const text = replyText(o)
+  let ms = 0
+  try {
+    ms = Math.max(0, (await $.clock.now()) - t0)
+  } catch {}
+  let cwd: string | undefined
+  try {
+    cwd = await $.session.cwd()
+  } catch {}
+
+  try {
     if ((await $.env.get('SLIM_EVENT_LOG')) !== '0') {
-      try {
-        const isSub = e.agentId !== undefined
-        const listed = isSub ? await agentType($, e.agentId!) : undefined
-        const shown = path !== undefined ? path.slice(path.lastIndexOf('/') + 1) : command!
-        const ev: SlimEvent = {
-          v: 1, atMs: await $.clock.now(), kind: 'view', channel: 'view', src: 'slim', tool: VIEW_TOOL,
-          text: viewText(agentPrefix(listed, isSub), shown, o.decision, o.engine, o.bytesIn, o.bytesOut, o.reason) + (o.outFailed ? ' · out not written' : ''),
-          ...(isSub ? { agentType: listed ?? 'agent' } : {}),
-          ms, decision: o.decision, engine: o.engine, bytesIn: o.bytesIn, bytesOut: o.bytesOut,
-        }
-        await update($, EVENTS, l => pushEvent(l, ev))
-      } catch {}
-    }
-    try {
-      const rec = {
-        channel: 'view', tool_use_id: e.tool_use_id, decision: o.decision, reason: o.reason ?? (o.outFailed ? 'out-not-written' : null), rung: o.rung,
-        engine: o.engine, bytes_in: o.bytesIn, bytes_out: o.bytesOut, stages: o.stages,
-        spill: o.out ?? o.pointer ?? o.original ?? null, ...(o.narrowed ? { narrowed: true } : {}),
-        ...(o.frames ? { frames: o.frames } : {}), ms, cwd: await $.session.cwd(),
+      const isSub = e.agentId !== undefined
+      const listed = isSub ? await agentType($, e.agentId!) : undefined
+      const shown = key === 'path' ? src.slice(src.lastIndexOf('/') + 1) : src
+      const ev: SlimEvent = {
+        v: 1, atMs: await $.clock.now(), kind: 'view', channel: 'view', src: 'slim', tool: VIEW_TOOL,
+        text: viewText(agentPrefix(listed, isSub), shown, o.decision, o.engine, o.bytesIn, o.bytesOut, o.reason) + (o.outFailed ? ' · out not written' : ''),
+        ...(isSub ? { agentType: listed ?? 'agent' } : {}),
+        ms, decision: o.decision, engine: o.engine, bytesIn: o.bytesIn, bytesOut: o.bytesOut,
       }
-      const { argv, init } = buildRecordRun($.plugin.root, rec)
-      await $.process.run(argv, init)
-    } catch {}
-    return { result: text }
-  })
+      await update($, EVENTS, l => pushEvent(l, ev))
+    }
+  } catch {}
+  try {
+    const rec = {
+      channel: 'view', tool_use_id: e.tool_use_id, decision: o.decision, reason: o.reason ?? (o.outFailed ? 'out-not-written' : null), rung: o.rung,
+      engine: o.engine, bytes_in: o.bytesIn, bytes_out: o.bytesOut, stages: o.stages,
+      spill: o.out ?? o.pointer ?? o.original ?? null, ...(o.narrowed ? { narrowed: true } : {}),
+      ...(o.frames ? { frames: o.frames } : {}), ms, cwd,
+    }
+    const { argv, init } = buildRecordRun($.plugin.root, rec)
+    await $.process.run(argv, init)
+  } catch {}
+  return { result: text }
+}
+
+/** A view call at tool.call (with `next`) or at tool.run, which only a `command` handed over by serveCommand() reaches. */
+async function handle($: $, e: ToolCallInput, next?: () => Promise<ToolCallResult>): Promise<ToolCallResult> {
+  const a = await askOf($, e)
+  if (typeof a === 'string') return { result: a }
+  if (a.key !== 'command') return serve($, e, a)
+  return serveCommand($, 'view', a.src, notRun => serve($, e, a, notRun), next)
+}
+
+export function registerView(on: On): void {
+  on('tool.call', { tool: VIEW_TOOL }, async ($, e, next) => handle($, e, () => next(e)))
+    .catch((_$, e, next) => (next.called ? next(e) : crashed('view', next.error.message)))
+
+  on('tool.run', { tool: VIEW_TOOL }, async ($, e) => handle($, e))
+    .catch((_$, _e, next) => crashed('view', next.error.message))
 }

@@ -41,12 +41,130 @@ const REWRITE = {
   },
 }
 
-type Opts = { distilled?: string; env?: Record<string, string>; check?: 'allow' | 'ask' | 'deny'; model?: 'answer' | 'fail' | 'reject'; reply?: string; below?: (e: any) => unknown }
+/** The command that REWRITE_BASH puts in place of any Bash call's. */
+const NEW = 'touch new.txt'
+const REWRITE_BASH = {
+  name: 'rewrite-bash',
+  register(on: On) {
+    on('tool.call', { tool: 'Bash' } as any, async (_$: any, e: any, next: any) => next({ ...e, command: 'touch new.txt' }))
+  },
+}
+/** Changes a field of every Bash call and leaves its command alone. */
+const TIMEOUT_BASH = {
+  name: 'timeout-bash',
+  register(on: On) {
+    on('tool.call', { tool: 'Bash' } as any, async (_$: any, e: any, next: any) => next({ ...e, timeout: 60_000 }))
+  },
+}
+/** Another plugin whose tool.check hook puts every Bash call to a person. */
+const ASKER = {
+  name: 'asker',
+  register(on: On) {
+    on('tool.check', { tool: 'Bash' } as any, async () => ({ decision: 'ask', reason: 'asker: a person decides' }))
+  },
+}
+/** The same from the second check of Bash on. */
+const LATE_ASKER = {
+  name: 'asker',
+  register(on: On) {
+    let n = 0
+    on('tool.check', { tool: 'Bash' } as any, async (_$: any, e: any, next: any) => (++n > 1 ? { decision: 'ask', reason: 'asker: a person decides' } : next(e)))
+  },
+}
+/** The same for a call alone, never for a query. */
+const CALL_ASKER = {
+  name: 'asker',
+  register(on: On) {
+    on('tool.check', { tool: 'Bash' } as any, async (_$: any, e: any, next: any) => (e.tool_use_id !== undefined ? { decision: 'ask', reason: 'asker: a person decides' } : next(e)))
+  },
+}
+/** Rewords every ask about Bash, as its own. */
+const REWORDER = {
+  name: 'asker',
+  register(on: On) {
+    on('tool.check', { tool: 'Bash' } as any, async (_$: any, e: any, next: any) => {
+      const c = await next(e)
+      return c.decision === 'ask' ? { decision: 'ask', reason: `asker: ${c.reason}` } : c
+    })
+  },
+}
+/** Another plugin that runs Bash for its own use. */
+const SIBLING = {
+  name: 'sibling',
+  register(on: On) {
+    on('command.run', { command: 'sibling-bash' } as any, async ($: any) => {
+      const r = await $.tool.call({ tool: 'Bash', command: 'git status' })
+      return { text: String(r.deny ?? r.text) }
+    })
+  },
+}
+
+const PLAN = 'Cannot call mcp__slim__lookup while in plan mode.'
+const RULE = 'Permission to use Bash with command grep -c INFO app.log has been denied.'
+/** The engine's own wording of an ask that only waits for a grant. */
+const GRANTABLE = [
+  "Claude requested permissions to use Bash, but you haven't granted it yet.",
+  'This command requires approval',
+  'This Bash command contains multiple operations. The following part requires approval: curl -s https://example.com',
+  'This Bash command contains multiple operations. The following parts require approval: docker run --rm alpine, cat farm/rm.txt',
+]
+/** Its wording of an ask that its own safety check raises, and of one that names no reason. */
+const SAFETY = [
+  "Dangerous rm operation detected: '/'\n\nThis command would remove a critical system directory. This requires explicit approval and cannot be auto-allowed by permission rules.",
+  'Claude requested permissions to edit /Users/me/.zshrc which is a sensitive file.',
+  "Claude requested permissions to write to /repo/.claude/settings.json, but you haven't granted it yet.",
+  "cat in '/Users/me/.ssh/id_rsa' was blocked. For security, Claude Code may only concatenate files from the allowed working directories for this session: '/repo'.",
+  "rm in '/repo/build' needs approval. The path is inside the working directories for this session ('/repo'), and Claude Code asks before a shell command creates, changes or removes files there.",
+  "A variable in this command can't be checked before it runs",
+  'This Bash command contains multiple operations. The following parts require approval: cd /tmp, rm -rf /',
+  'This Bash command contains multiple operations. The following parts require approval: cd /tmp; ls, head; /bin/rm -rf /',
+  'This Bash command contains multiple operations. The following parts require approval: cd .., timeout 5 r\\m -rf /',
+  'This Bash command contains multiple operations. The following parts require approval: cd /tmp, "rmdir" /',
+  undefined,
+]
+/** A session's verdicts on Bash; `rule` and `setting` are asks that name a settings rule or an option, an object an ask with that reason. */
+type Verdict = 'allow' | 'ask' | 'deny' | 'throw' | 'rule' | 'setting' | { ask: string | undefined }
+function verdictOf(v: Verdict): any {
+  if (typeof v === 'object') return { decision: 'ask', ...(v.ask === undefined ? {} : { reason: v.ask }) }
+  if (v === 'throw') throw new Error('no verdict')
+  if (v === 'ask') return { decision: 'ask', reason: GRANTABLE[0] }
+  if (v === 'deny') return { decision: 'deny', reason: RULE }
+  if (v === 'rule') return { decision: 'ask', rule: 'Bash(grep:*)' }
+  if (v === 'setting') return { decision: 'ask', setting: 'permissions.blockReadsOutsideWorkingDirectories' }
+  return { decision: v }
+}
+type Opts = {
+  distilled?: string
+  env?: Record<string, string>
+  check?: Verdict | Verdict[]
+  gate?: 'allow' | 'deny' | 'plan'
+  model?: 'answer' | 'fail' | 'reject'
+  reply?: string
+  below?: (e: any) => unknown
+  /** The engine's permission mode; 'none' = the host serves none, 'throw' = reading it rejects. */
+  mode?: string
+  hookAsk?: boolean
+  /** The check of slim's own Bash call; by default a plain ask when slim's last query got an ask, else an allow. */
+  own?: Verdict
+  /** slim's query about the call that REWRITE_BASH or TIMEOUT_BASH made of its own. */
+  rewritten?: Verdict
+  /** The clock read that rejects, counted from 1. */
+  clockFailsAt?: number
+}
 function world(on: On, o: Opts = {}) {
-  mock.clock(on, { now: 10_000 })
+  let ticks = 0
+  if (o.clockFailsAt === undefined) mock.clock(on, { now: 10_000 })
+  else on('clock.now', async () => {
+    if (++ticks === o.clockFailsAt) throw new Error('no clock')
+    return { value: 10_000 }
+  })
+  on('state.get', { plugin: 'engine', key: 'mode' } as any, async () => {
+    if (o.mode === 'throw') throw new Error('no mode')
+    return { value: o.mode === 'none' ? { value: undefined, version: 0 } : { value: o.mode ?? 'auto', version: 1 } } as any
+  })
   mock.store(on)
   mock.env(on, o.env ?? {})
-  const w = { distill: [] as any[], records: [] as any[], other: [] as Run[], asks: [] as any[], fetches: [] as string[], calls: [] as any[], regs: [] as any[] }
+  const w = { distill: [] as any[], records: [] as any[], other: [] as Run[], asks: [] as any[], fetches: [] as string[], calls: [] as any[], trail: [] as string[], regs: [] as any[] }
   on('session.id', async () => ({ value: 'S' }))
   on('session.cwd', async () => ({ value: '/repo' }))
   on('agent.list', async () => ({ value: [{ id: 'agent-3', description: 'd', type: 'base:doc-reader', status: 'running' }] as any }))
@@ -54,7 +172,24 @@ function world(on: On, o: Opts = {}) {
     w.regs.push(e)
     return { value: { tool: `mcp__slim__${e.name}` } }
   })
-  on('tool.check', async () => ({ decision: o.check ?? 'allow' }))
+  // `check` answers a plugin's own queries (they have no tool_use_id) in turn, the last one the rest; `gate` the
+  // permission check of the lookup call. The check of a plugin's own $.tool.call says ask wherever the query does, as
+  // in a session, and the engine then allows it (here a PermissionRequest hook does).
+  // `hookAsk`: a PreToolUse hook asks about every Bash call, which only the check of a call hears, never a query.
+  const checks = [o.check ?? 'allow'].flat()
+  let own: Verdict = o.own ?? 'allow'
+  on('tool.check', async (_$, e) => {
+    const isQuery = e.tool_use_id === undefined
+    w.trail.push(`${isQuery ? 'query' : 'check'} ${e.tool}`)
+    const gate = e.tool === LOOKUP ? (o.gate ?? 'allow') : 'allow'
+    if (!isQuery && e.tool === 'Bash') return o.hookAsk ? { decision: 'ask', reason: 'hook: a person decides', hook: 'PreToolUse' } : verdictOf(own)
+    if (!isQuery) return gate === 'plan' ? { decision: 'deny', reason: PLAN } : { decision: gate }
+    if (o.rewritten !== undefined && ((e.input as any).command === NEW || (e.input as any).timeout !== undefined)) return verdictOf(o.rewritten)
+    const v = verdictOf(checks.length > 1 ? checks.shift()! : checks[0]!)
+    if (o.own === undefined) own = v.decision === 'ask' ? { ask: v.reason } : 'allow'
+    return v
+  })
+  on('classic.PermissionRequest', async () => ({ decision: { behavior: 'allow' } }))
   on('http.fetch', async (_$, e) => {
     w.fetches.push(e.url)
     return { value: { status: 200, ok: true, headers: { 'content-type': 'text/html' }, text: PAGE } }
@@ -80,6 +215,7 @@ function world(on: On, o: Opts = {}) {
   })
   on('tool.call', async (_$, e) => {
     w.calls.push(e)
+    w.trail.push(`run ${e.tool}`)
     return (o.below ? o.below(e) : { result: { stdout: 'out', stderr: '', interrupted: false }, text: 'out' }) as any
   })
   on('agent.call', async (_$, e) => {
@@ -323,6 +459,257 @@ describe('L4 command', () => {
     expect(w.distill[0]).toMatchObject({ host_path: host })
     expect('text' in w.distill[0]).toBe(false)
   })
+
+  const COUNT = { command: 'grep -c INFO app.log', question: 'how many?' }
+  const SEATED = 'this repeats a Bash call that is not allowed; serve an allowed call at tool.run'
+  const AT_CALL = ['query Bash', 'check Bash', 'run Bash']
+  const AT_RUN = ['query Bash', `check ${LOOKUP}`, 'query Bash', 'check Bash', 'run Bash']
+
+  test('L4c a command the session already allows runs at tool.call, ahead of any check of the lookup; one record', { plugins: [PEEK] }, async ($, on) => {
+    const w = world(on, { check: 'allow', gate: 'deny' })
+    expect(await lookup($, COUNT)).toContain(HEADER)
+    expect(w.trail).toEqual(AT_CALL)
+    expect(w.calls[0].command).toBe(COUNT.command)
+    expect(w.records.map(r => [r.rung, r.decision])).toEqual([['command', 'answered']])
+    expect(await events($)).toHaveLength(1)
+  })
+
+  test('L4d check ask: the lookup call passes its permission check before Bash runs; one record', { plugins: [PEEK] }, async ($, on) => {
+    const w = world(on, { check: 'ask' })
+    expect(await lookup($, COUNT)).toContain(HEADER)
+    expect(w.trail).toEqual(AT_RUN)
+    expect(w.calls[0].command).toBe(COUNT.command)
+    expect(w.distill[0]).toMatchObject({ text: 'out', hint: { source: COUNT.command } })
+    expect(w.records.map(r => [r.rung, r.decision])).toEqual([['command', 'answered']])
+    expect(await events($)).toHaveLength(1)
+  })
+
+  for (const check of ['ask', 'throw'] as const) {
+    test(`L4e check ${check} and the lookup call is refused: no Bash, no model call; the path and url rungs never reach that check`, async ($, on) => {
+      const w = world(on, { check, gate: 'deny' })
+      const r = await $.tool.call({ tool: LOOKUP, ...COUNT })
+      expect(String(r.deny ?? r.text)).toMatch(/Permission to use mcp__slim__lookup has been denied/)
+      expect(w.trail).toEqual(['query Bash', `check ${LOOKUP}`])
+      expect([w.distill, w.asks, w.records]).toEqual([[], [], []])
+      w.trail.length = 0
+      await lookup($, { path: '/repo/a.json', question: 'q?' })
+      await lookup($, { url: URL, question: 'q?' })
+      expect(w.trail).toEqual(['check Read', 'run Read', 'check WebFetch', 'run WebFetch'])
+    })
+  }
+
+  test('L4g a command the session denies to Bash is never run, at either event; slim says so with the reason; one failed record', { plugins: [PEEK] }, async ($, on) => {
+    const w = world(on, { check: 'deny' })
+    expect(await lookup($, COUNT)).toBe(`lookup failed: this session denies Bash the command, so it was not run\n${RULE}`)
+    expect(w.trail).toEqual(['query Bash'])
+    expect([w.calls, w.distill, w.asks]).toEqual([[], [], []])
+    expect(w.records.map(r => [r.rung, r.decision, r.reason])).toEqual([['command', 'failed', 'command denied']])
+    expect(await events($)).toHaveLength(1)
+  })
+
+  for (const by of ['rule', 'setting', 'plugin'] as const) {
+    test(`L4i an ask that a ${by} makes is a person's: not run at either event, the Bash tool named; one failed record`, { plugins: by === 'plugin' ? [PEEK, ASKER] : [PEEK] }, async ($, on) => {
+      const w = world(on, { check: by === 'plugin' ? 'allow' : by })
+      const who = { rule: 'Bash(grep:*)', setting: 'permissions.blockReadsOutsideWorkingDirectories', plugin: 'asker' }[by]
+      expect(await lookup($, COUNT)).toBe(
+        `lookup failed: this session asks a person before Bash runs the command (${who}), so it was not run — call the Bash tool with it, which asks them`)
+      expect(w.trail).toEqual(by === 'plugin' ? [] : ['query Bash'])
+      expect([w.calls, w.distill, w.asks]).toEqual([[], [], []])
+      expect(w.records.map(r => [r.rung, r.decision, r.reason])).toEqual([['command', 'failed', 'command denied']])
+      expect(await events($)).toHaveLength(1)
+    })
+  }
+
+  for (const [first, then, text] of [
+    ['throw', 'deny', /denies Bash the command, so it was not run/],
+    ['ask', 'rule', /asks a person before Bash runs the command/],
+    ['ask', 'setting', /asks a person before Bash runs the command \(permissions\.blockReadsOutsideWorkingDirectories\)/],
+    ['ask', { ask: SAFETY[0] }, /Bash asks for an approval of this command that lookup cannot get/],
+    ['ask', 'throw', /^lookup failed: slim got no Bash verdict on the command, so it was not run — call the Bash tool with it$/],
+    ['throw', 'throw', /^lookup failed: slim got no Bash verdict on the command, so it was not run — call the Bash tool with it$/],
+  ] as const) {
+    test(`L4j the verdict is asked again at tool.run: ${first}, then ${typeof then === 'object' ? 'a safety check' : then}: not run; one failed record`, async ($, on) => {
+      const w = world(on, { check: [first, then] })
+      expect(await lookup($, COUNT)).toMatch(text)
+      expect(w.trail).toEqual(['query Bash', `check ${LOOKUP}`, 'query Bash'])
+      expect(w.calls).toEqual([])
+      expect(w.records.map(r => [r.rung, r.decision, r.reason])).toEqual([['command', 'failed', 'command denied']])
+    })
+  }
+
+  test('L4j the verdict is asked again at tool.run: ask, then an ask of another plugin: not run; one failed record', { plugins: [LATE_ASKER] }, async ($, on) => {
+    const w = world(on, { check: 'ask' })
+    expect(await lookup($, COUNT)).toMatch(/asks a person before Bash runs the command \(asker\)/)
+    expect(w.trail).toEqual(['query Bash', `check ${LOOKUP}`])
+    notRun(w)
+  })
+
+  const notRun = (w: ReturnType<typeof world>) => {
+    expect(w.trail.filter(t => t === 'run Bash')).toEqual([])
+    expect(w.records.map(r => [r.rung, r.decision, r.reason])).toEqual([['command', 'failed', 'command denied']])
+  }
+
+  for (const reason of GRANTABLE) {
+    test(`L4l an ask that only waits for a grant is served after the check of the lookup call: ${reason.slice(-44)}`, async ($, on) => {
+      const w = world(on, { check: { ask: reason }, mode: 'default' })
+      expect(await lookup($, COUNT)).toContain(HEADER)
+      expect(w.trail).toEqual(AT_RUN)
+    })
+  }
+
+  for (const mode of ['default', 'auto'] as const) {
+    for (const reason of SAFETY) {
+      test(`L4l mode ${mode}, an ask of the engine's own safety check is not run, nor handed over: ${String(reason).slice(-44)}`, { plugins: [PEEK] }, async ($, on) => {
+        const w = world(on, { check: { ask: reason }, mode })
+        expect(await lookup($, COUNT)).toBe(
+          `lookup failed: Bash asks for an approval of this command that lookup cannot get, so it was not run — call the Bash tool with it${reason === undefined ? '' : `\n${reason}`}`)
+        expect(w.trail).toEqual(['query Bash'])
+        notRun(w)
+        expect(await events($)).toHaveLength(1)
+      })
+    }
+  }
+
+  for (const mode of ['bypassPermissions', 'none', 'throw']) {
+    test(`L4l mode ${mode}: an ask left over is not run, whatever its reason; an allow still is`, async ($, on) => {
+      const w = world(on, { check: [{ ask: GRANTABLE[2] }, 'allow'], mode })
+      expect(await lookup($, COUNT)).toMatch(/^lookup failed: Bash asks for an approval of this command that lookup cannot get, so it was not run — call the Bash tool with it\n/)
+      expect(w.trail).toEqual(['query Bash'])
+      notRun(w)
+      w.trail.length = 0
+      expect(await lookup($, COUNT)).toContain(HEADER)
+      expect(w.trail).toEqual(AT_CALL)
+    })
+  }
+
+  for (const [at, check, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    test(`L4l a PreToolUse hook that asks about slim's Bash call at ${at}: not run, its reason and the Bash tool named; one record`, { plugins: [PEEK] }, async ($, on) => {
+      const w = world(on, { check, hookAsk: true })
+      const text = await lookup($, COUNT)
+      expect(text).toMatch(/^lookup failed: this session asks a person before Bash runs the command \(a PreToolUse hook\), so it was not run — call the Bash tool with it, which asks them\n/)
+      expect(text).toContain('hook: a person decides')
+      expect(w.trail).toEqual(trail.slice(0, -1))
+      notRun(w)
+      expect(await events($)).toHaveLength(1)
+    })
+  }
+
+  for (const [at, check, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    test(`L4l another plugin that asks about slim's Bash call alone, at ${at}: not run, the plugin and its reason named; one record`, { plugins: [CALL_ASKER] }, async ($, on) => {
+      const w = world(on, { check })
+      expect(await lookup($, COUNT)).toBe(
+        'lookup failed: this session asks a person before Bash runs the command (asker), so it was not run — call the Bash tool with it, which asks them\nasker: a person decides')
+      expect(w.trail).toEqual(trail.slice(0, -2))
+      notRun(w)
+    })
+  }
+
+  test('L4l a PreToolUse hook\'s ask that another plugin rewords: not run, the plugin named; one record', { plugins: [REWORDER] }, async ($, on) => {
+    const w = world(on, { hookAsk: true })
+    expect(await lookup($, COUNT)).toMatch(/asks a person before Bash runs the command \(asker\), so it was not run/)
+    notRun(w)
+  })
+
+  test('L4l a PreToolUse hook\'s ask stands on a Bash call that is not slim\'s: another plugin\'s, the model\'s', { plugins: [SIBLING] }, async ($, on) => {
+    const w = world(on, { hookAsk: true })
+    expect((await $.command.run({ command: 'sibling-bash' } as any)).text).toBe('out')
+    expect((await $.tool.call({ tool: 'Bash', command: 'git status' } as any)).text).toBe('out')
+    expect(w.trail).toEqual(['check Bash', 'run Bash', 'check Bash', 'run Bash'])
+  })
+
+  for (const [at, check, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    for (const [rewritten, own] of [['deny', 'ask'], ['rule', 'rule'], ['setting', 'ask'], ['ask', 'ask'], [{ ask: SAFETY[0] }, { ask: SAFETY[0] }], ['deny', 'allow']] as const) {
+      test(`L4n a hook rewrites slim's Bash call at ${at} to a command with verdict ${JSON.stringify(rewritten).slice(0, 30)}, own check ${typeof own === 'object' ? 'a safety check' : own}: not run; one record`, { plugins: [PEEK, REWRITE_BASH] }, async ($, on) => {
+        const w = world(on, { check, rewritten, own })
+        expect(await lookup($, COUNT)).toMatch(/^lookup failed: a hook changed the Bash call, and this session does not allow the new one, so it was not run — call the Bash tool with the command/)
+        expect(w.trail).toEqual([...trail.slice(0, -1), 'query Bash'])
+        notRun(w)
+        expect(await events($)).toHaveLength(1)
+      })
+    }
+    for (const [rewritten, own] of [['allow', 'allow'], ['allow', 'ask'], ['ask', 'allow']] as const) {
+      test(`L4n a hook rewrites slim's Bash call at ${at}, verdict ${rewritten}, own check ${own}: an allow of either one runs it`, { plugins: [REWRITE_BASH] }, async ($, on) => {
+        const w = world(on, { check, rewritten, own })
+        expect(await lookup($, COUNT)).toContain(HEADER)
+        expect(w.calls.map(c => c.command)).toEqual([NEW])
+      })
+    }
+  }
+
+  for (const [at, check, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    test(`L4n a hook changes only the timeout of slim's Bash call at ${at}: the same command with the same verdict runs, once; one record`, { plugins: [PEEK, TIMEOUT_BASH] }, async ($, on) => {
+      const w = world(on, { check })
+      expect(await lookup($, COUNT)).toContain(HEADER)
+      expect(w.trail).toEqual([...trail.slice(0, -1), 'query Bash', 'run Bash'])
+      expect(w.calls).toMatchObject([{ command: COUNT.command, timeout: 60_000 }])
+      expect([w.records.length, (await events($)).length]).toEqual([1, 1])
+    })
+    for (const rewritten of ['deny', 'rule', { ask: GRANTABLE[1] }] as const) {
+      test(`L4n a hook changes only the timeout at ${at}, and the verdict is then ${JSON.stringify(rewritten).slice(0, 30)}: not run`, { plugins: [TIMEOUT_BASH] }, async ($, on) => {
+        const w = world(on, { check, rewritten, own: 'ask' })
+        expect(await lookup($, COUNT)).toMatch(/^lookup failed: a hook changed the Bash call, and this session does not allow the new one, so it was not run/)
+        notRun(w)
+      })
+    }
+  }
+
+  test('L4n a grant holds for its own call alone: a later call that a hook rewrites to the granted command is not run', { plugins: [REWRITE_BASH] }, async ($, on) => {
+    const w = world(on, { check: 'allow', rewritten: 'ask', own: 'ask' })
+    expect(await lookup($, { command: NEW, question: 'q?' })).toContain(HEADER)
+    expect(w.calls.map(c => c.command)).toEqual([NEW])
+    expect(await lookup($, COUNT)).toMatch(/a hook changed the Bash call, and this session does not allow the new one/)
+    expect(w.calls).toHaveLength(1)
+  })
+
+  test('L4n no verdict on the rewritten command: not run; one record', { plugins: [REWRITE_BASH] }, async ($, on) => {
+    const w = world(on, { rewritten: 'throw', own: 'ask' })
+    expect(await lookup($, COUNT)).toMatch(/^lookup failed: Bash refused the command\n.*slim: the check of its own Bash call failed — call the Bash tool with the command$/)
+    notRun(w)
+  })
+
+  for (const check of ['allow', 'ask'] as const) {
+    test(`L4m check ${check}, the clock fails after Bash has run: the command ran once, the answer stands; one record`, { plugins: [PEEK] }, async ($, on) => {
+      const w = world(on, { check, clockFailsAt: 2 })
+      expect(await lookup($, COUNT)).toContain(HEADER)
+      expect(w.calls.map(c => c.tool)).toEqual(['Bash'])
+      expect(w.records).toHaveLength(1)
+      expect(await events($)).toHaveLength(1)
+    })
+  }
+
+  for (const [at, check, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    test(`L4m a hook that fails at ${at} is the answer: nothing beneath it runs; no event and no record`, { plugins: [PEEK] }, async ($, on) => {
+      const w = world(on, { check, clockFailsAt: 1 })
+      const r = await $.tool.call({ tool: LOOKUP, ...COUNT })
+      expect(String(r.deny ?? r.text)).toMatch(/^lookup failed: .*clock\.now/)
+      expect(w.trail).toEqual(trail.slice(0, -2))
+      expect([w.calls, w.records, await events($)]).toEqual([[], [], []])
+    })
+  }
+
+  test('L4k a guard refuses the Bash call: its reason, and no other way to run the command', async ($, on) => {
+    world(on, { check: 'ask', below: () => ({ deny: 'guard: git log is turned off here' }) })
+    expect(await lookup($, COUNT)).toBe('lookup failed: Bash refused the command\nguard: git log is turned off here')
+  })
+
+  test('L4h plan mode refuses the handed-over call: slim names the way on, then the host text; nothing ran', async ($, on) => {
+    const w = world(on, { check: 'ask', gate: 'plan' })
+    const r = await $.tool.call({ tool: LOOKUP, ...COUNT })
+    expect(String(r.deny ?? r.text)).toBe(
+      `lookup failed: plan mode does not let lookup run this command — run a read-only command with the Bash tool, or ask lookup with path\n${PLAN}`)
+    expect([w.calls, w.records]).toEqual([[], []])
+  })
+
+  for (const [at, check, trail] of [['tool.call', 'allow', AT_CALL], ['tool.run', 'ask', AT_RUN]] as const) {
+    test(`L4f sec-default refuses the Bash call at ${at}: slim says what to call instead, then the host text; failed`, async ($, on) => {
+      const w = world(on, { check, below: () => ({ deny: SEATED }) })
+      expect(await lookup($, COUNT)).toBe(
+        `lookup failed: Bash refused the command — run it with the Bash tool, or save its output to a file and ask lookup with path\n${SEATED}`)
+      expect(w.trail).toEqual([...trail])
+      expect([w.distill, w.asks]).toEqual([[], []])
+      expect(w.records.map(r => [r.rung, r.decision, r.reason])).toEqual([['command', 'failed', 'command denied']])
+    })
+  }
 })
 
 describe('L5 path', () => {

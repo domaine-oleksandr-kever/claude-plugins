@@ -38,7 +38,7 @@ slim is a Claude Code hooks module (mods) and nothing else. Other hosts do not r
 runs as a classic hook. The hooks run wherever the plugin loads. The drawing (the ToolResult line,
 the ToolGroup suffix and the toast) shows in the terminal and the desktop app.
 
-Current release: **slim v0.18.0**.
+Current release: **slim v0.18.1**.
 
 ## Install
 
@@ -555,7 +555,58 @@ source into context:
   core then distills the file that Read actually opened, so it obeys a hook that rewrote the path. It
   asks a small model once.
 - `command`: slim runs it through Bash and distills the output; it reads an output that the host
-  saved to a file from there. It asks a small model once.
+  saved to a file from there. It asks a small model once. slim first asks the engine for its Bash
+  verdict on the command:
+  - **allow**: slim runs the command at once.
+  - **deny** (a deny rule for Bash, for example): slim does not run the command. The text opens with
+    `lookup failed: this session denies Bash the command, so it was not run`, and the reason follows.
+  - **an ask that is a person's**: an ask rule for Bash (`permissions.ask`), an option, another
+    plugin's hook or a PreToolUse hook made it. slim does not run the command. The text opens with
+    `lookup failed: this session asks a person before Bash runs the command`, names what asks, and
+    sends the model to the Bash tool, which asks the person.
+  - **an ask that only waits for a grant**: the engine's reason says that Bash is not granted yet,
+    that the command requires approval, or that a part of it does, and lists no part with `rm` or
+    `rmdir` (see the next point). The lookup call itself goes through the permission check first (the
+    auto-mode classifier, or a dialog that shows the command), and slim runs the command only after a
+    yes. Where nobody can be asked (a headless session in the default mode), the engine refuses the
+    call. That check is about `mcp__slim__lookup`, not Bash: a rule that allows this tool allows every
+    command that waits for a grant. slim asks for the verdict again before the run, because a
+    PreToolUse hook may have rewritten the lookup call.
+  - **any other ask**: the engine's own safety check made it (a dangerous `rm`, a sensitive file, a
+    path outside the working directories, a write, a part that it cannot check, such as `$(…)` or a
+    loop). slim does not run the command. The text opens with `lookup failed: Bash asks for an approval
+    of this command that lookup cannot get`, sends the model to the Bash tool, and ends with the
+    engine's reason. In `bypassPermissions` mode, and where the host does not name the mode, slim treats
+    every ask this way. slim knows these asks only by the engine's wording. After some `cd` commands the
+    engine only lists the parts that require approval, a dangerous `rm` among them
+    (`cd /tmp && rm -rf /`), so slim also treats every ask that lists a part with the word `rm` or
+    `rmdir` this way, a harmless one included (`npm rm x`). The engine does not name every danger:
+    `sudo rm -rf /` only "requires approval", and `node -p 1 && cat ~/.ssh/id_rsa` is only a list of
+    parts, so both wait for a grant.
+  - **no verdict**: the lookup call goes through the permission check first, as for an ask that waits
+    for a grant, and slim asks again. If there is still no verdict, slim does not run the command, says
+    so, and sends the model to the Bash tool.
+
+  A hook can also change the Bash call that slim makes, its command or another field. slim then asks for
+  the verdict again, on the changed call. When only another field changed (a `timeout`, for example) and
+  the verdict is the same, slim runs the command. Nobody has ruled on a new command, so slim runs it
+  only when the session allows it, or when the hook itself answered `allow` and no rule denies the
+  command. Else, when the session denies the new call or asks about it with no grant, the text opens with
+  `lookup failed: a hook changed the Bash call, and this session does not allow the new one`, and sends
+  the model to the Bash tool. When a PreToolUse hook or another plugin also asks a person about the
+  changed call, slim does not run it, and the text opens with
+  `lookup failed: this session asks a person before Bash runs the command`. When slim gets no verdict on
+  the changed call, it does not run it, and the text opens with `lookup failed: Bash refused the command`.
+
+  In plan mode the verdict is an ask for a read-only command too, unless a rule allows it, and the
+  engine refuses the lookup call. The text then opens with
+  `lookup failed: plan mode does not let lookup run this command — run a read-only command with the
+  Bash tool, or ask lookup with path`. `path` and `url` do not go through this check.
+
+  When Bash itself still refuses the command (a PreToolUse hook or another plugin's guard, for example),
+  the text opens with `lookup failed: Bash refused the command`, and the reason follows. Only when the
+  organization's built-in policy plugin refused it, because slim made the call, does the first line also
+  say `run it with the Bash tool, or save its output to a file and ask lookup with path`.
 
 Distilling uses the same engines, with one difference. slim does not crush a JSON array, because the
 dropped rows would sit in a file nobody writes. It keeps the array one row per line and windows it to
@@ -574,7 +625,8 @@ or `; `) still counts when every piece of 12 or more characters is in the docume
 it as those pieces joined with ` … `.
 
 **The cost is visible.** The only new spend that slim adds is the `path` and `command` rungs, and the
-`url` rung when WebFetch's text is over 1 KB. So every lookup writes an event
+`url` rung when WebFetch's text is over 1 KB. So every url, path or command lookup that slim
+answers, a command it did not run included, writes an event
 (`lookup: <question…> · haiku · 1.2k tok`) and a report line (channel `lookup`, rung, model, tokens)
 at every debug level. `--report` prints a `lookup:` total.
 
@@ -612,9 +664,12 @@ whose result the webfetch channel compresses, or through `lookup({ url, question
   `a11y`, `lint`, `listing`, `csv`, `xml`, `media`. A `<key>-<node>.nodes.json` gets the
   `<key>.variables.json` beside it, when there is one, so bound variables read by name. An image or a
   video goes to the media backend (see Media).
-- `command`: slim runs it through Bash, so permission rules and hooks rule on it. slim reads an
-  output that the host saved to a file from there. A compressed output keeps its original in the
-  spill root, and the reply names it (`original: <path>`).
+- `command`: slim runs it through Bash, so hooks rule on it. Whether and when it runs is decided as
+  for lookup's `command` (see Lookup): at once when the session already allows it, after the permission
+  check of the view call when it only waits for a grant, else never.
+  The refusals are the same, with `view` in place of `lookup`. slim reads an output that the host saved
+  to a file from there. A compressed output keeps its original in the spill root, and the reply names
+  it (`original: <path>`).
 - `jq`: narrows a JSON (or JSON lines, or one dominant fenced JSON block) before the engine. The
   supported subset is `.a.b`, `.a[0]`, `[]` iteration, `,` multi-select, `| keys`, `| length`, and
   `.a | .b`. view refuses anything else by name
@@ -659,9 +714,9 @@ Without `out`, view fits JSON to those 16 KB; the rows that did not fit go to a 
 text cites. view keeps a longer text in the spill root for that windowed Read. With `out`, view fits
 JSON to 64 KB instead (the read channel's budget), so the file holds a compact view, never the whole
 source. view refuses a compact text over 4 MiB, with or without `out`; narrow it with `jq`. A refusal
-is one line that names the reason.
+names the reason.
 
-Every call writes a `slim.events` entry
+Every path or command call that slim answers, a command it did not run included, writes a `slim.events` entry
 (`jira-reader · view issues.json: 118 KB → 29 KB (−75%) · json`, or `narrowed by jq`, `cached`,
 `refused (<reason>)`, with ` · out not written` added when `out` was not written; its report line
 then has the reason `out-not-written`). It also writes a report line (channel `view`) at every debug level. A view of
@@ -831,7 +886,9 @@ export type SlimInfo = { v: 1; version: string; channels: SlimChannel[] }
   manifest) and the channels whose switch is on (`attachment` only with the `attachments` option). A plugin that finds it non-null knows that slim is
   loaded and which channels it compresses.
 - **`slim.events`** — first the start line `slim <version>` (kind `start`, once per session). Then
-  one event per compressed or stubbed result and per lookup or view call, oldest first, at most 200.
+  one event per compressed or stubbed result and per lookup or view call that slim answers, a command
+  it did not run included (a call that the engine refuses, one with wrong arguments, or one whose hook
+  failed writes none), oldest first, at most 200.
   `text` is one line, for example `<agent type> · Bash: compressed 120 KB → 11 KB (−91%) · json`
   (the agent prefix only for a subagent's call) or `lookup: <question…> · haiku · 1.2k tok`.
   `agentType` is absent on the main conversation. It is the subagent's type (`core:jira-reader`) when
@@ -1000,7 +1057,7 @@ from the host through the module's spawn. The module reads the host's `bashOutpu
 | `SLIM_EVENT_LOG` | `1` | `0` stops writing the `slim.events` state other plugins read and the `slim.jsonl` event log on disk; the ToolResult line still draws. |
 | `DOMAINE_LOG_DIR` | `~/.claude/domaine/log` | Where base, band and slim write their event log on disk: `<dir>/<session-id>/<plugin>.jsonl`, one JSON line per event. An absolute directory; the `<session-id>/` folder is still made under it. Without it and without `HOME` (a cloud session) no file is written. |
 | `SLIM_LOOKUP` | `1` | `0` removes the `mcp__slim__lookup` tool, the lookup hint line and the lookup clause of every other text together (the spill-read guard's deny, the `SLIM_CURL` refusal, view's `url` answer). The view tool stays. |
-| `SLIM_LOOKUP_MODEL` | `haiku` | Model the lookup tool asks its one question with — an alias or a model id. Every lookup writes its model and token usage to the report log at every debug level. |
+| `SLIM_LOOKUP_MODEL` | `haiku` | Model the lookup tool asks its one question with — an alias or a model id. Every url, path or command lookup that slim answers, a command it did not run included, writes its model and token usage to the report log at every debug level. |
 | `SLIM_HINT` | `1` | `0` drops the one line slim adds to an HTML page it compressed from a Bash fetch (`slim hint: for one fact about this page, call mcp__slim__lookup(…)`). |
 | `BASH_MAX_OUTPUT_LENGTH` | host: `30000` | The host's own switch, read, never set: older hosts show this many characters of Bash output inline before saving it to a file; newer hosts size only the read-back window with it and take the inline limit from the `bashOutputMaxChars` setting. slim keeps a Bash answer under that setting when set, else under 30,000, and this variable can only lower it. |
 | `SLIM_CURL` | unset | `deny` refuses a bare `curl <url>` in Bash with a pointer to WebFetch (and the lookup tool, while it is registered); a curl with a pipe, an output file or headers is never refused. Any other value does nothing. |
