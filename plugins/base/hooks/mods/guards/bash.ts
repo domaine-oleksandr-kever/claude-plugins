@@ -1,7 +1,7 @@
 // The two Bash guards in one tool.call hook: no AI attribution in a commit message of a Domaine repo
 // (the matcher pure, in attribution.ts; the repo decision conventions.cjs's, read off its core marker)
 // and no git-hooks bypass (delegated to hooks/no-verify-bypass.sh, whose heuristics
-// tests/no-verify-bypass-matrix.sh pins row by row; it reads the command without its heredoc bodies when nothing in it can run them).
+// tests/no-verify-bypass-matrix.sh pins row by row; it gets only the words that the shell itself runs, by withoutDataBodies).
 // Each deny writes one `guard` event.
 import { atom, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'

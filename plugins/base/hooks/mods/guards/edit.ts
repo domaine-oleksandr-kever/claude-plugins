@@ -39,8 +39,6 @@ const LEAD = String.raw`(?:(?:do|then|else|if|elif|while|until|!|\{)\s+|\(\s*)*`
 const LEADING = new RegExp(String.raw`^\s*${LEAD}`)
 // a definition or a PATH that makes `grep` another program
 const GREP_REBOUND = /(?<!-)\bgrep['"]?(?:\s*\(\s*\)|\]?=)|\b(?:alias|function|hash)\s[^;&|\n]*\bgrep\b|\bPATH=/
-// what may take a list of paths or a count on stdin and open none of them
-const TEXT_ONLY = /^(?:wc|head|tail|sort|uniq|[ef]?grep|tr|cut|cat|sed|awk|tee|nl|column|rev|jq)$/
 // the programs that print the files a glob names
 const PRINTS = /^(?:jq|yq|perl|iconv|glow|pandoc|cat|bat|less|more|head|tail|tac|nl|sed|g?awk|[efz]?grep|rg|ag|cut|sort|uniq|strings|fold|fmt|column|diff|od|xxd|hexdump|paste|pr|rev|base64|comm|join)$/
 // the programs that print no text of a file they are given, and leave it where it lies
@@ -358,7 +356,7 @@ function laterOf(stages: string[]): Later[] {
   for (let i = stages.length - 1; i >= 0; i--) {
     all[i] = later
     const words = wordsOf(stages[i]!)
-    later = { opened: later.opened || opens(words), text: later.text && TEXT_ONLY.test(words[0] ?? '') && !/[<>]\(/.test(stages[i]!) && onlyPrints(stages[i]!), counted: COUNT_LINES.test(stages[i]!) }
+    later = { opened: later.opened || opens(words), text: later.text && !/[<>]\(/.test(stages[i]!) && onlyPrints(stages[i]!), counted: COUNT_LINES.test(stages[i]!) }
   }
   return all
 }

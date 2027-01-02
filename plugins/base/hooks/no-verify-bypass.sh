@@ -7,10 +7,11 @@
 #
 # Run by base's hooks module (hooks/mods/guards/bash.ts) for a Bash call whose
 # command names a git verb. stdin: {"tool_name":"Bash","tool_input":{"command":"…"}}, the
-# command without the heredoc bodies that are data, then a one-line copy, its message
-# elided, of each git command with a multi-line argument (hooks/mods/guards/heredoc.ts):
-# the segments below are read line by line.
-# Exit 2 + stderr blocks the call and feeds the message back to the model;
+# command without the heredoc bodies that are text for a program, a quoted git command of
+# another program blunted, then a one-line copy, its message elided, of each git command with
+# a multi-line argument and a copy of a text for a shell with its `\n` as line ends
+# (hooks/mods/guards/heredoc.ts): the segments below are read line by line.
+# Exit 2 + stderr (the rule and what matched) blocks the call and feeds the message back to the model;
 # exit 0 lets it through. A missing or broken `awk`/`sed`/`tr` degrades the
 # scan to a shorter pipeline and then to the raw command; a `grep` that cannot
 # run swaps the segment matchers for a coarse bash-native rail; an event the
@@ -27,8 +28,8 @@
 # shape as the GNU operand permutation it has to catch, and a non-git-verb
 # command carrying the flag as an option token before a `--` (`git grep -n
 # --no-verify -- src/`), which reads as an alias invocation; bare prose
-# containing `git commit -n` outside quotes (echo args, a heredoc body the
-# mod could not drop as data);
+# containing `git commit -n` outside quotes (echo args, a heredoc body beside
+# a shell that is given text);
 # a hook manager's kill switch (`HUSKY=0`, `LEFTHOOK=0`, `SKIP=<id>`) in front of a
 # NON-git command in the same line as a commit; and a
 # `-F -` heredoc body that names a hook file, where the mod could not drop it
@@ -169,6 +170,14 @@ alias_opts='(-[^|&;[:space:]]+([[:space:]]+[^-|&;[:space:]][^|&;[:space:]]*)?[[:
 # token, and not behind a bare `--`: after that marker git reads arguments as paths and patterns
 # (`git grep -- --no-verify`, `git checkout -- --no-verify.txt`), never as options.
 alias_invoke_re="$git_seg_re[^-|&;[:space:]][^|&;[:space:]]*([[:space:]]+(-?[^-|&;[:space:]][^|&;[:space:]]*|--[^|&;[:space:]]+))*[[:space:]]+$no_verify_re"
+deny() { # $1 what matched, a line a match  $2 the rule
+  local hit=""
+  IFS= read -r hit <<<"$1"
+  hit="${hit#"${hit%%[![:space:];|&(]*}"}"
+  [ "${#hit}" -le 120 ] || hit="${hit:0:120}…"
+  echo "$2 Matched: \`${hit% }\`. If this is only text, there is no git command to re-run." >&2
+  exit 2
+}
 # Isolate each `git … <subcommand> …` segment. Any run of global options
 # may sit between git and the subcommand — each a dash token plus at most one value
 # token (-C <path>, -c <k>=<v>, --git-dir=…). grep -o is per-line, so heredoc
@@ -241,15 +250,14 @@ fi
 # which keeps this off the prose path.
 alias_bypass=""
 case "$scan" in *[Aa][Ll][Ii][Aa][Ss].*)
-  printf '%s' "$scan" | grep -qiE -- \
-    "$alias_head$alias_opts(commit|push|merge|am|pull)[^|&;]*($no_verify_re)|$alias_head${alias_opts}commit[^|&;]*($bundle_re)" \
-    && alias_bypass=1 ;;
+  alias_bypass="$(printf '%s' "$scan" | grep -oiE -- \
+    "$alias_head$alias_opts(commit|push|merge|am|pull)[^|&;]*($no_verify_re)|$alias_head${alias_opts}commit[^|&;]*($bundle_re)")" ;;
 esac
 # …and the invocation side of the same move, which needs no `alias` word on the line at all — the
 # definition may have run in an earlier call. Gated on the flag's own opening, so the ordinary
 # commit path never pays this grep.
 case "$scan" in *no-v*)
-  printf '%s' "$scan" | grep -qE -- "$alias_invoke_re" && alias_bypass=1 ;;
+  [ -n "$alias_bypass" ] || alias_bypass="$(printf '%s' "$scan" | grep -oE -- "$alias_invoke_re")" ;;
 esac
 [ -n "$segs$psegs$msegs$alias_bypass" ] || exit 0
 
@@ -261,11 +269,11 @@ esac
 # stays on the commit segments. Double-dash options never match the bundle pattern,
 # which is what keeps `--no-verify-signatures` — a pull/fetch flag about GPG, not hooks —
 # out of both (the trailing boundary rejects the `-` that follows it).
-if [ -n "$alias_bypass" ] \
-  || printf '%s\n%s\n%s' "$segs" "$psegs" "$msegs" | grep -qE -- "$no_verify_re" \
-  || printf '%s' "$segs" | grep -qE -- "$bundle_re"; then
-  echo "Domaine convention (references/commit-message-format.md): git hooks are quality gates — never commit, push, merge or am with --no-verify (-n on a commit), in any flow, and never hide one behind a git alias — neither in its definition nor on its invocation. Re-run the same git command and let the hooks run. If a hook fails on a pre-existing repo defect your change didn't touch, report it to the developer (in auto flows: ESCALATE) instead of bypassing — only the developer may bypass, by hand." >&2
-  exit 2
+hit="$alias_bypass"
+[ -n "$hit" ] || hit="$(printf '%s\n%s\n%s' "$segs" "$psegs" "$msegs" | grep -E -- "$no_verify_re")"
+[ -n "$hit" ] || hit="$(printf '%s' "$segs" | grep -E -- "$bundle_re")"
+if [ -n "$hit" ]; then
+  deny "$hit" "Domaine convention (references/commit-message-format.md): git hooks are quality gates — never commit, push, merge or am with --no-verify (-n on a commit), in any flow, and never hide one behind a git alias — neither in its definition nor on its invocation. Re-run the same git command and let the hooks run. If a hook fails on a pre-existing repo defect your change didn't touch, report it to the developer (in auto flows: ESCALATE) instead of bypassing — only the developer may bypass, by hand."
 fi
 
 # Disabling the hooks instead of skipping them — same rule, stronger form. Checked
@@ -349,8 +357,7 @@ redir_bare='[^|&;>]*>[[:space:]]*[^/|&;[:space:]]'  # … > pre-commit, but not 
 copy_end='([[:space:]]*([0-9]*[<>]|[|&;]|$)|[[:space:]]+(#|-[[:alnum:]-]))'
 copy_dest='(\.husky|\.git/hooks)(/[^|&;[:space:]]*)*'"$copy_end" # a hook path as the LAST operand
 copy_bare='(cp|rsync)[[:space:]][^|&;]*[[:space:]][^0-9/|&;<>[:space:]][^/|&;<>[:space:]]*'"$copy_end" # …that operand, bare
-if printf '%s' "$flat" | grep -qiE \
-  "core\.hookspath\
+disable_re="core\.hookspath\
 |(^|[^[:alnum:]_.-])($verbs)[[:space:]][^|&;]*$hook_file\
 |(^|[^[:alnum:]_.-])(cp|rsync)[[:space:]][^|&;]*$copy_dest\
 |(^|[^[:alnum:]_.-])dd[[:space:]][^|&;]*of=[^|&;[:space:]]*$hook_file\
@@ -360,9 +367,14 @@ if printf '%s' "$flat" | grep -qiE \
 |(^|[^[:alnum:]_.-])(cd|pushd)[[:space:]]+[^|&;]*$hook_file[^|&;]*[|&;]*[[:space:]]*(($verbs|chmod)[[:space:]]|sed[^|&;]*[[:space:]]$sed_i|$copy_bare|$redir_bare)\
 |>[[:space:]]*[^[:space:]|&;]*$hook_file\
 |(^|[^[:alnum:]_])HUSKY=0([^[:alnum:]_.-]|$)\
-|(^|[^[:alnum:]_])LEFTHOOK=(0|false)([^[:alnum:]_.-]|$)" \
-  || { shopt -u nocasematch 2>/dev/null; [[ $flat =~ $skip_env ]]; }; then
-  echo "Domaine convention (references/commit-message-format.md): git hooks are quality gates — never disable them to get a commit or push through: no core.hooksPath / GIT_CONFIG_* redirect, no removing / chmod-ing / truncating / overwriting .husky or .git/hooks files, no HUSKY=0, LEFTHOOK=0 or SKIP=. Restore the hooks and re-run the plain git command. If a hook fails on a pre-existing repo defect your change didn't touch, report it to the developer (in auto flows: ESCALATE) — only the developer may bypass, by hand." >&2
-  exit 2
+|(^|[^[:alnum:]_])LEFTHOOK=(0|false)([^[:alnum:]_.-]|$)"
+hit="$(printf '%s' "$flat" | grep -oiE "($disable_re)[^|&;]*")"
+if [ -z "$hit" ]; then
+  shopt -u nocasematch 2>/dev/null || true
+  skip_span="$skip_env[^|&;]*"
+  [[ $flat =~ $skip_span ]] && hit="${BASH_REMATCH[0]}"
+fi
+if [ -n "$hit" ]; then
+  deny "$hit" "Domaine convention (references/commit-message-format.md): git hooks are quality gates — never disable them to get a commit or push through: no core.hooksPath / GIT_CONFIG_* redirect, no removing / chmod-ing / truncating / overwriting .husky or .git/hooks files, no HUSKY=0, LEFTHOOK=0 or SKIP=. Restore the hooks and re-run the plain git command. If a hook fails on a pre-existing repo defect your change didn't touch, report it to the developer (in auto flows: ESCALATE) — only the developer may bypass, by hand."
 fi
 exit 0

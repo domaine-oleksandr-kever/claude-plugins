@@ -2,6 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { SHELL_WRITE, atOrBelow, draftRefusal, editRefusal, inScope, markerModel, modelFamily, shellReadsDraft } from '../guards/edit.ts'
 import { draftGlobs, parseRecord } from '../guards/drafts.ts'
+import { onlyPrints } from '../guards/heredoc.ts'
 import { NOW, PEEK, ROOT, TASKS, eventsOf, peek, run, start, submit, world } from './world.ts'
 
 const HOME = '/home/dev'
@@ -589,10 +590,11 @@ describe('draft read guard', () => {
 
   test('a heredoc behind a wrapper or a package runner, one a loop prints from and a CRLF one', async () => {
     const D = '.claude/tasks/A-1/pr-body.md'
-    for (const c of [`timeout 5 bash <<'EOF'\ncat ${D}\nEOF`, `npx tsx <<'EOF'\nreadFileSync("${D}")\nEOF`, `uv run - <<'EOF'\nopen("${D}").read()\nEOF`, `while read f; do cat "$f"; done <<'EOF'\n${D}\nEOF`,
-      `{ bash; } <<'EOF'\ncat ${D}\nEOF`, `cat > n.txt <<'EOF'\r\nx\r\nEOF\r\ncat ${D}\r\n`])
+    for (const c of [`timeout 5 bash <<'EOF'\ncat ${D}\nEOF`, `rbash <<'EOF'\ncat ${D}\nEOF`, `cat <<'EOF' | ksh93\ncat ${D}\nEOF`, `npx tsx <<'EOF'\nreadFileSync("${D}")\nEOF`, `uv run - <<'EOF'\nopen("${D}").read()\nEOF`, `while read f; do cat "$f"; done <<'EOF'\n${D}\nEOF`,
+      `{ bash; } <<'EOF'\ncat ${D}\nEOF`, `cat > f <<'EOF'\ncat ${D}\nEOF\nif ((1)) then sh f; fi`, `cat > n.txt <<'EOF'\r\nx\r\nEOF\r\ncat ${D}\r\n`])
       expect(shellReadsDraft(c)).toBe(true)
-    for (const c of [`while read f; do echo "$f"; done <<'EOF'\n${D}\nEOF`, `npx prettier --stdin-filepath x.md <<'EOF'\nsee ${D}\nEOF`, `uv run check.py <<'EOF'\nsee ${D}\nEOF`])
+    for (const c of [`while read f; do echo "$f"; done <<'EOF'\n${D}\nEOF`, `npx prettier --stdin-filepath x.md <<'EOF'\nsee ${D}\nEOF`, `uv run check.py <<'EOF'\nsee ${D}\nEOF`,
+      `cat > n.md <<'EOF'\nsee ${D}\nEOF\necho "\${X:-{}}" "\${X:-'a'}" \${X:-{a,b}}`, `cat > n.md <<'EOF'\nsee ${D}\nEOF\necho "\${X//$'\\n'/ }"`])
       expect(shellReadsDraft(c)).toBe(false)
   })
 
@@ -790,6 +792,17 @@ describe('draft read guard', () => {
       'cat .claude/tasks/{A-1/notes,B-2/notes}.md', 'cat .gi*', `diff -rq ${W} .claude/tasks/B-2`, `git grep -l x ${W}`, 'git grep x src', `cat $(ls ${W}/notes.md)`, `cat $(ls -d ${W})/notes.md`, 'cat .claude/tasks/B-2/pr-body.md',
       "rg x .claude/tasks -g 'pr-body.md' -g '!*.md'", 'rg x .claude/tasks -t ts', 'rg x .claude/tasks -T md', `rg x ${W} -g '!pr-body.md'`, `rg x ${W} -t md -T md`])
       expect([c, (await bash($, c)).deny]).toEqual([c, undefined])
+  })
+
+  test('a text filter only prints unless an argument runs a text, writes a file or may hide such an option', async () => {
+    for (const [stage, prints] of [
+      ['sort -u -k2', true], ['sort -o f', false], ['sort --output=f', false], ['sort "$X"', true], ['sort $X-o', false], ['sort "$(ls)"', true], ['sort $__', false], ['sort {a,-o}', false], ['sort > f', false], ['sort 2>/dev/null', true],
+      ['uniq -c', true], ['uniq a', true], ['uniq a b', false], ['uniq a /dev/null', true], ['uniq -- a b', false],
+      ['sed -n 1,5p', true], ['sed s/w/x/', true], ["sed 's/ w / x /'", true], ["sed 's/a/b/w f'", false], ["sed 's/a/b/e'", false], ["sed 'w f'", false], ["sed '1e ls'", false], ["sed 'r f'", false], ['sed -i s/a/b/', false], ['sed -f x', false], ['sed "$X"', false], ["sed -e s/a/b/ -e 'w f'", false],
+      ["awk '{print $1}'", true], ['awk "{print $1}"', false], ['awk "$1"', false], ["awk '{print > \"f\"}'", false], ["awk '{system(\"x\")}'", false], ["awk '$1 > 2'", true], ["awk '{if ($1 > 2) print}'", true], ['awk -f x.awk', false],
+      ['grep -c x', true], ['head -5', true], ['tee f', false], ['tee /dev/null', true], ['LC_ALL=C sort', true], ['PATH=/tmp:$PATH sort', false], ['sudo sort', true], ['python3 x.py', false], ['', false],
+    ] as [string, boolean][])
+      expect([stage, onlyPrints(stage)]).toEqual([stage, prints])
   })
 
   // a test each: the time limit is per test

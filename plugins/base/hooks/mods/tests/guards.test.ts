@@ -2,6 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { ATTRIBUTION_DENY, carriesAttribution } from '../guards/attribution.ts'
 import { HEREDOC_HINT, NO_VERIFY_FALLBACK } from '../guards/bash.ts'
+import { withoutDataBodies } from '../guards/heredoc.ts'
 import { JIRA_WRITES, NOTION_WRITES, V1_RENAMES, aliases, scopeRefusal, splitTool, twinServers, v1WriteRefusal, v2Name, writeRefusal } from '../guards/mcp.ts'
 import { DENY_FALLBACK, guardNote } from '../guards/scratch.ts'
 import { NOW, PEEK, SLIM_VIEW, eventsOf, peek, ran, start, world } from './world.ts'
@@ -91,26 +92,43 @@ describe('Bash guards (tool.call)', () => {
     expect(await eventsOf($, 'guard')).toEqual([])
   })
 
-  t('the script sees no heredoc body when nothing in the command can run it, and the whole command otherwise', async ($, on) => {
+  t('the script sees the words a shell runs: no heredoc body, no quoted git command, and the whole command when a shell is given a text', async ($, on) => {
     const { calls } = world(on, { run: () => ran(0) })
-    const seen = () => calls.runs.map(r => JSON.parse(r.init?.stdin ?? '').tool_input.command)
-    await bash($, "cat >> glossary.md <<'EOF'\n| git push --force-with-lease / --no-verify | latin |\nEOF")
-    expect(calls.runs.length).toBe(0)
-    await bash($, "cat > n.md <<'EOF'\ngit push --no-verify\nEOF\ngit commit -m x")
-    expect(seen()).toEqual(["cat > n.md <<'EOF'\ngit commit -m x"])
-    const note = "cat > x.md <<'EOF'\ngit push --no-verify\nEOF\n"
-    const code = ["bash <<'EOF'\ngit push --no-verify\nEOF", "cat > x <<'EOF'\ngit push --no-verify\nEOF\nbash x", `${note}{ cat x.md; } > run; bash run`,
-      `${note}some-tool`, `${note}cp x.md tests/run.sh`, `${note}f() { :; }`, "cat <<-'EOF' > d.py\n\t#!/bin/sh\n\tgit push --no-verify\n\tEOF"]
-    for (const cmd of code) await bash($, cmd)
-    expect(seen().splice(1)).toEqual(code)
-    calls.runs.length = 0
-    await bash($, `${note}git add x.md && SHA=$(git log -1 --format=%h) && git log -3 | awk '{print $1}'; bash tests/run.sh`)
-    expect(seen()[0]).toStartWith("cat > x.md <<'EOF'\ngit add x.md && SHA=")
-    await bash($, 'cat <<EOF\ngit am\n$(git push --no-verify)\nEOF')
-    expect(seen()[1]).toBe('cat <<EOF\n$(git push --no-verify)\n')
-    await bash($, 'git commit -m "a\n\nnever -n" --no-verify')
-    expect(seen()[2]).toBe('git commit -m "a\n\nnever -n" --no-verify\ngit commit -m x --no-verify')
+    const seen = async (command: string) => {
+      calls.runs.length = 0
+      await bash($, command)
+      return calls.runs.map(r => JSON.parse(r.init?.stdin ?? '').tool_input.command)
+    }
+    const BODY = "<<'EOF'\ngit push --no-verify\nEOF"
+    expect(await seen(`cat >> glossary.md ${BODY}`)).toEqual([])
+    for (const [cmd, rest] of [
+      [`cat > n.md ${BODY}\ngit commit -m x`, "cat > n.md <<'EOF'\ngit commit -m x"],
+      [`python3 - ${BODY}\ngit status`, "python3 - <<'EOF'\ngit status"],
+      [`cat > x.md ${BODY}\nsome-tool; git status`, "cat > x.md <<'EOF'\nsome-tool; git status"],
+      [`cat > x.md ${BODY}\nbash -lc "git status"`, "cat > x.md <<'EOF'\nbash -lc \"git status\""],
+      ['cat <<EOF\ngit am\n$(git push --no-verify)\nEOF', 'cat <<EOF\n$(git push --no-verify)\n'],
+      ['echo "never git push --no-verify"', 'echo "never x push --no-verify"'],
+      ['rg "git push --no-verify" docs && git status', 'rg "x push --no-verify" docs && git status'],
+      ['git commit -m "a\n\nnever -n" --no-verify', 'git commit -m "a\n\nnever -n" --no-verify\ngit commit -m x --no-verify'],
+    ] as const)
+      expect(await seen(cmd)).toEqual([rest])
+    // a `\n` that `printf` or `$'…'` makes a line end is one in a copy
+    for (const cmd of ["printf 'ls\\ngit push --no-verify' | sh", "bash -c $'ls\\ngit push --no-verify'"])
+      expect((await seen(cmd))[0]).toContain('ls\ngit push --no-verify')
+    for (const cmd of [`bash ${BODY}`, `cat > x ${BODY}\nbash x`, `cat ${BODY.replace('\n', ' | sh\n')}`, `cat > x.md ${BODY}\n{ cat x.md; } > run; bash run`, 'bash -c "git push --no-verify"', 'C="git push --no-verify"; $C', "cat > n.md <<'EOF'\ngit push --no-verify"])
+      expect(await seen(cmd)).toEqual([cmd])
   })
+
+  // a test each: the time limit is per test
+  for (const [what, c] of [['list of a loop', `for i in ${'a '.repeat(95_000)}; do echo "x"; done`],
+    ['run of files before a shell', `${Array.from({ length: 12_000 }, (_, i) => `:>f${i}\n`).join('')}eval ${'w '.repeat(14_000)}`],
+    ['run of blanks in a substitution', `x="$(${' '.repeat(190_000)}echo a)"`], ['run of blanks after a pipe', `x="$(echo |${' '.repeat(190_000)}echo a)"`],
+    ['run of keywords', `x ${'do '.repeat(60_000)}"x"`], ['run of wrappers', `env ${'-a ./b '.repeat(25_000)}"x"`], ['run of nested expansions', `"x" ${'${a:-'.repeat(35_000)}`],
+    ...[9, 49].map(n => [`line of words past ${n} keywords`, `echo "x" ${'do '.repeat(n)}${'a '.repeat(95_000)}`]), ['line of words past wrapper options', `echo "x"; sudo ${'-a /b '.repeat(48)}${'a '.repeat(95_000)}`],
+    ['run of lines with keywords', `echo "x" ${`${'do '.repeat(9)}${'a '.repeat(100)}\n`.repeat(850)}`], ['run of shells past keywords', `echo "x" ${'do '.repeat(9)}${'ssh a '.repeat(32_000)}`], ['run of nested texts', `ssh ${'ssh '.repeat(45_000)}"x"`]])
+    test(`a long ${what} is read to its end`, async () => {
+      expect(withoutDataBodies(c!)).toContain(c!.slice(0, 20))
+    })
 
   t('exit 2 → denied with the script\'s stderr; one guard line; the tool never runs', async ($, on) => {
     const { calls } = world(on, { run: () => ran(2, '', `${NV_DENY}\n`) })

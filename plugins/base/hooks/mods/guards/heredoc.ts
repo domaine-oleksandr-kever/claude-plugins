@@ -1,6 +1,6 @@
-// Which heredoc bodies of a shell command are data, not commands: pure, shared by the git-hooks guard (bash.ts) and the
-// drafter rule (edit.ts), with the word and separator readers both use. Where the parse is not certain every body stays in
-// the text they read.
+// What of a shell command is text for a program, not words the shell runs: pure, shared by the git-hooks guard (bash.ts: heredoc
+// bodies and quoted arguments) and the drafter rule (edit.ts: heredoc bodies), with the word and separator readers both use.
+// Where the parse is not certain everything stays in the text they read.
 
 const WORD_SRC = String.raw`(?:\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"${'`'};|&<>()\\])+`
 /** A shell word: quoted and bare pieces glued together. */
@@ -16,43 +16,24 @@ const WRAPPER = /^(?:command|env|exec|nohup|builtin|noglob|nocorrect|g?timeout|n
 // a wrapper's options with a value of their own that is no number
 const WRAPPER_VALUED = /^-[aCgsuU]$/
 
-// programs that hand their stdin on as text
-const FILTER = /^(?:cat|tee|echo|printf|head|tail|tr|wc|[ef]?grep|cut|jq|nl|fold|fmt|column|diff|cmp)$/
-// programs that run no text and no file they are given and write none an operand names, but for the arguments in REFUSED
-const INERT = /^(?:comm|paste|rev|tac|sort|uniq|sed|awk|rg|find|cp|mv|cd|pushd|popd|pwd|ls|mkdir|rmdir|touch|rm|chmod|mktemp|which|type|test|\[\[?|stat|file|basename|dirname|realpath|readlink|shasum|md5|du|seq|date|sleep|true|false|:|exit|break|continue|wait|pbcopy|pbpaste|wl-copy|wl-paste|xclip|xsel|git|gh|curl|for|set|export)$/
-// a path part that a later glob hands on as an option; Claude Code names its own project folders `-Users-…`
-const DASHED = String.raw`(?<!\/claude-\d+|\/\.claude[\w-]*\/projects)\/-`
-const DASHED_NAME = new RegExp(`^--$|${DASHED}`)
-/** By program, the arguments that make it run a text or a file, or write one of any name; git's down to the prefixes it accepts. */
+// what may take a list of paths or a count on stdin and open none of them
+const TEXT_FILTER = /^(?:wc|head|tail|sort|uniq|[ef]?grep|tr|cut|cat|sed|awk|tee|nl|column|rev|jq)$/
+/** By text filter, the arguments that make it run a text or write a file. */
 const REFUSED: Record<string, RegExp> = {
-  git: /^--(?:e(?:x(?:[et][\w-]*)?)?|r(?:e(?:c(?:e[\w-]*)?)?)?|u(?:p(?:l[\w-]*)?)?|o(?:u(?:t[\w-]*)?|p[\w-]*)?)(?:=|$)|^ext::/,
-  gh: /^(?:alias|ext\w*|codespace|config|download|clone)$/,
-  // a short cluster ends at the first option with a value of its own
-  curl: /^-[^-AbCdeEFhHmPQrtTuUwxXyYz]*(?:[OKDcJ]|o.|w@)|^--(?:o(?!utput$)|rem|conf|du|cookie-j|tr|st(?!yled)|etag-s|lib|hs|al|expand|ssl-sess)|%output/,
   sort: /^(?:-\w*o|--(?:o|co))/,
-  find: /^-(?:exec|ok|fprint|fls)/,
-  rg: /^--(?:pre|hostname-bin)/,
   sed: /^-(?![nEr]*e?$)/,
   // a `>` before a number compares, unless the program prints; a `=>` or ` ->` can only stand in a string
   awk: /^-(?![Fv])|^(?!-F|\|$).*(?:system|getline|print.*(?<!=|[^-]-)>|[|`@$]|(?<!=|[^-]-)>(?!=?\s*\d+\s*(?:[{&)]|$)))/s,
-  printf: /^-v/,
   uniq: /^--$/,
-  'wl-paste': /^-(?:w|-w)/,
-  // a file named like an option is one to the next glob
-  touch: DASHED_NAME,
-  mkdir: DASHED_NAME,
-  set: /^(?![-+][a-z]+$|pipefail$)/,
 }
 const SED = /^(?:(?:(?:(?:\d+|\uE003|\/(?:[^/\\\n]|\\.)*\/)(?:,(?!$)|(?=[pdq])))*[pdq]|s([/|#,])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gp\d]*)(?:;|$))+$/
-const GIT_INERT = /^(?:add|commit|status|diff|log|show|push|pull|fetch|rev-parse|rev-list|branch|tag|notes|merge|merge-base|ls-files|ls-tree|ls-remote|blame|stash|restore|checkout|switch|reset|rm|mv|cherry-pick|revert|remote|describe|cat-file|for-each-ref|show-ref|reflog|shortlog|grep|check-ignore|symbolic-ref|(?:--)?version|hash-object|diff-tree|show-branch|name-rev|clean)$/
-// verbs that only read in this form
-const GIT_READ = /^(?:worktree (?:list|prune|remove(?: -f| --force)* [^-].*)|submodule (?:status|summary)|config(?: --(?:get|get-all|list|global|local|system|show-origin|show-scope)| -l)*(?: \w[\w.-]*)?)(?: --porcelain)?$/
-const GIT_CONFIG = /^(?:user\.(?:name|email)|commit\.gpgsign|core\.quotepath|color\.\w+|advice\.\w+)=/i
 const INTERPRETER = /^(?:python[\d.]*|node|bun|ruby|perl|php)$/
 const LAUNCHER = /^(?:npx|bunx|pnpm|yarn|uvx?|poetry|pipenv|run|exec|dlx|-y|--yes|--no-install)$/
-const FORMATTER = /^(?:prettier|markdownlint(?:-cli2?)?|cspell|vale)$/
-const CHECKER = /^(?:eslint|stylelint|tsc|jest|vitest|pytest|shellcheck)$/
-const SHELL = /^(?:(?:ba|z|da|k|mk|c|tc|fi|a)?sh|\$\{?(?:SHELL|BASH|0)\}?)$/
+const SHELL = /^(?:(?:r?ba|z|da|k|mk|c|tc|fi|a)?sh|ksh\d+|\$\{?(?:SHELL|BASH|0)\}?)$/
+/** The builtins and programs, apart from the shells, that run their arguments as shell text. */
+const RUNS_TEXT = /^(?:eval|trap|alias|ssh|su)$/
+/** The builtins that take an expanded argument as assignments (`export $(cat .env)`). */
+const SETS = /^(?:export|declare|typeset|readonly|local)$/
 const EXECUTOR = /^(?:ssh|su|eval|xargs|parallel|docker|podman|kubectl|osascript|expect|run-parts)$/
 // a variable that names a program, a start-up file or an option of one, or one whose value the shell evaluates as arithmetic:
 // setting it decides what the rest of the command runs
@@ -64,36 +45,9 @@ const REBOUND = new RegExp(`^(?:${[
   'ARGC|COLUMNS|E?[UG]ID|FUNCNEST|HISTSIZE|KEYTIMEOUT|LINES|LISTMAX|MAILCHECK|OPTIND|RANDOM|SAVEHIST|SECONDS|SHLVL|TRY_BLOCK_\\w+',
 ].join('|')})$`)
 const SAFE_VALUE = /^(?:PATH=(?:(?:\/opt\/homebrew|\/usr(?:\/local)?)?\/s?bin:)*\$\{?PATH\}?|\w*PAGER=(?:cat)?|\w*EDITOR=(?:true|:)|\w+=(?:-?\d*|\$[?#]))$/
-const DOCUMENT = /(?:^|\/)[^./$*?[{-][^/$*?[{]*\.(?:md|mdx|markdown|txt|rst|adoc|html?|csv|tsv|log)$/i
-// one that a runner executes without being told: pytest the examples of a test*.txt, a site build an .mdx
-const RUN_DOCUMENT = /(?:^|\/)test[^/]*\.txt$|\.mdx$/i
-// a source file: something has to name it to run it. Any other name (no extension, a shell or build file, a config) is code
-const SOURCE = /^[^$*?[{]*\.(?:[cm]?[jt]sx?|py|rb|php|liquid|css|s[ac]ss|less|vue|svelte|graphql|gql|sql|svg|diff|patch)$/i
-const BUILD_FILE = /(?:^|\/)(?:CMakeLists\.txt|(?:gulp|grunt|jake|rake|fab|dodo|nox|danger)(?:file)?(?:\.\w+)+|(?:setup|conftest|sitecustomize|tasks)\.py|[^/]*\.(?:config|conf|mix|setup)\.\w+)$/i
-// a dotfile or a file of a tool's dot directory, which a later command runs without naming it, or a name that reads as an option
-const DOT_PATH = new RegExp(String.raw`^-|${DASHED}|(?:^|\/)\.(?!claude[\w-]*\/|github\/|\.?\/)`)
-// the expansions that only read a variable: any other may assign one or evaluate a text (`${X:=…}`, `${(e)X}`, `${a[X]}`, `${!X}`)
-const READS_VAR = /\$\{#?(?:\w+|[@*?#$!])(?:\[(?:\d+|[@*])\])?(?:\}|:?[-+?]|[%#/^,]|: ?-?\d+(?::-?\d+)?\})/y
-const EVALUATES = /\$\[|\$\w+\[(?!(?:-?\d+|[@*])\])/y
-// substitutions whose output is a number, a new temporary file, or ids and names: no option and no text of a body
-const COUNTS = /^\s*(?:[^;&]*\|)?\s*(?:wc(?:\s+-[clmw]+)+(?:\s*<\s*[^\s<>|;&]+)?|grep\s+-[Eiwxqv]*c[Eiwxv]*(?:\s+(?:'[^']*'|"[^"$`\\]*"|[\w./-]+)){1,2}|git\s+rev-list\s+--count(?:\s+[\w@~^./]+)+|seq(?:\s+\d+)+|gh\s+\w+\s+list(?:\s+[\w./=,-]+)*\s+(?:-q|--jq)\s+['"]?length['"]?)(?:\s*\|\s*tr\s+-d\s+['"](?:\s+|\[:space:\])['"])?\s*$/
-const TEMP_FILE = /^\s*mktemp(?:\s+-t\s+\w[\w.-]*|\s+"?(?:\/tmp|\$\{?TMPDIR(?::-\/tmp)?\}?)\/\w[\w.-]*X{3,}(?:\.\w+)?"?)?\s*$/
-const ARG = String.raw`(?:[\w@.~^*]|\/(?!-)|\$(?:PWD|HOME|_)(?!\w))(?:[\w@.~^*:{}-]|\/(?!-))*`
-const FLAG = String.raw`-(?:-(?:short|abbrev|abbrev-ref|show-toplevel|symbolic-full-name|verify|tags|always|cached|staged|name-only|diff-filter)(?:=\w+)?|q|n ?\d+|\d+)`
-const NAMES = new RegExp(String.raw`^(?:${[
-  String.raw`pwd|mktemp -d|date(?: -u)?(?: \+[%\w](?:[%\w:.-]| (?=%))*)?|(?:base|dir)name ${ARG}(?: \.\w+)?|ls(?: -\w+)?(?: ${ARG})*|jq -r \.[\w.]+ [\w./]+\.json`,
-  String.raw`gh (?:pr|repo) view(?: ${ARG}| --json \w+| (?:-q|--jq) \.(?:number|url|state|name|nameWithOwner|headRefName|baseRefName|headRefOid))+`,
-  String.raw`git(?: -C ${ARG})? (?:branch --show-current|diff(?=.* --name-only(?: |$))(?: ${ARG}| ${FLAG})+|log(?=.*format=)(?: ${ARG}| ${FLAG}| --(?:pretty=)?format=%(?:H|h|ct|at|cs|as))+)`,
-  // it prints ids whatever it is given
-  String.raw`git(?: -C ${ARG})? merge-base(?: [^\s;&|<>()\x60]+)+`,
-  String.raw`git(?: -C ${ARG})? (?:rev-parse|symbolic-ref|rev-list|describe|ls-files|remote)(?: ${ARG}| ${FLAG})*`,
-].join('|')})(?: 2>\/dev\/null)?(?: ?\| ?(?:head|tail) -(?:n ?)?\d+)?$`)
-// where a quoted word is an option's value, whatever it starts with
-const VALUED: Record<string, RegExp> = {
-  git: /^(?:-[a-zA-Z]*[mF]|--(?:message|file|author|date))$/,
-  gh: /^(?:-[lt]|--(?:(?:add-|remove-)?label|title))$/,
-  curl: /^(?:-[^-AbCdeEFhHmPQrtTuUwxXyYz]*[AbdeFHmTuUxX]|--(?:data[\w-]*|header|url|user|request|form[\w-]*|user-agent|cookie|referer))$/,
-}
+// substitutions whose output is a number or a new temporary file: no text of a body
+const COUNTS = /^(?:[^;&]*\|)?\s*(?:wc(?:\s+-[clmw]+)+(?:\s*<\s*[^\s<>|;&]+)?|grep\s+-[Eiwxqv]*c[Eiwxv]*(?:\s+(?:'[^']*'|"[^"$`\\]*"|[\w./-]+)){1,2}|git\s+rev-list\s+--count(?:\s+[\w@~^./]+)+|seq(?:\s+\d+)+|gh\s+\w+\s+list(?:\s+[\w./=,-]+)*\s+(?:-q|--jq)\s+['"]?length['"]?)(?:\s*\|\s*tr\s+-d\s+['"](?:\s+|\[:space:\])['"])?$/
+const TEMP_FILE = /^mktemp(?:\s+-t\s+\w[\w.-]*|\s+"?(?:\/tmp|\$\{?TMPDIR(?::-\/tmp)?\}?)\/\w[\w.-]*X{3,}(?:\.\w+)?"?)?$/
 
 interface Stage {
   words: string[]
@@ -105,6 +59,11 @@ interface Stage {
   grouped: boolean
   /** A `(` after a word: a function, an array or a zsh glob qualifier. */
   defines: boolean
+  /** The words, apart from the first, at which a command may start with no separator before it, each with the token before it: a
+   *  keyword, a parenthesis or the end of a condition (`for x do a`, `if (a) then b`, `f() a`, zsh's `if [[ a ]] b`). */
+  starts: { at: number; past: string }[]
+  /** How many words stand before the first `)` that closes nothing in it, else -1. */
+  closes: number
 }
 
 const ESCAPES: Record<string, string> = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v' }
@@ -121,7 +80,8 @@ export const basename = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
 /** One pipeline stage as its words, quotes off, apart from its redirections and leading keywords. */
 export function stageOf(text: string, plain = unquoted): Stage {
-  const s: Stage = { words: [], raw: [], reads: [], writes: [], grouped: false, defines: false }
+  const s: Stage = { words: [], raw: [], reads: [], writes: [], grouped: false, defines: false, starts: [], closes: -1 }
+  let depth = 0
   let into: string[] | null = null
   let last = ''
   for (const [t] of text.matchAll(TOKEN)) {
@@ -130,6 +90,9 @@ export function stageOf(text: string, plain = unquoted): Stage {
     else if (t === '(' || t === ')') {
       s.grouped = true
       if (t === '(' && s.words.length > 0) s.defines = true
+      if (t === ')' && depth === 0 && s.closes < 0) s.closes = s.words.length
+      depth = Math.max(0, depth + (t === '(' ? 1 : -1))
+      if (t === ')' || !last.endsWith('=')) s.starts.push({ at: s.words.length, past: t })
     } else {
       const word = plain(t)
       if (into) {
@@ -139,6 +102,7 @@ export function stageOf(text: string, plain = unquoted): Stage {
       else {
         s.words.push(word)
         s.raw.push(t)
+        if (KEYWORD.test(t) || t === ']]' || t === SUM) s.starts.push({ at: s.words.length, past: t })
       }
       into = null
     }
@@ -168,6 +132,8 @@ export function program(words: string[]): string[] {
   return words.slice(i)
 }
 
+/** A `((…))` command. */
+const SUM = '\uE002'
 // `\uE004` after a mark: the word is the body itself (`"$(cat <<EOF …)"`), not a stdin
 const mark = (n: number) => `\uE000${n}\uE001`
 const isMark = (w: string) => /^\uE000\d+\uE001$/.test(w)
@@ -176,7 +142,8 @@ const isMark = (w: string) => /^\uE000\d+\uE001$/.test(w)
 const splitsEnd = (body: string, end: string) =>
   body.endsWith('\\\n') || (body.includes('\\\n') && body.replace(/\\\n\t*/g, '').split('\n').some(l => l.replace(/^\t+/, '') === end))
 
-interface Body { start: number; stop: number; end: number; quoted: boolean }
+interface Span { start: number; end: number }
+interface Body extends Span { stop: number; quoted: boolean }
 interface Parsed {
   bodies: Body[]
   /** The pipelines outside a substitution. */
@@ -184,33 +151,73 @@ interface Parsed {
   all: Stage[][]
   /** The outermost substitutions as written, a line each. */
   raw: string
-  /** The text of each `((…))` and `$((…))`. */
-  sums: string[]
-  /** An expansion that may assign or evaluate a text. */
-  evaluates: boolean
+  /** The outermost quoted strings with no substitution in them. */
+  strings: Span[]
+  /** It holds a `<(…)`, a `>(…)` or zsh's `=(…)`: what reads or writes a text there is not certain. */
+  files: boolean
 }
 
 const BODIES_CAP = 100
-/** The heredocs, pipelines and substitutions of `command`; null when their ends are not certain or it holds a `<(…)`, `>(…)`.
- *  `inBody` reads it as the text of an unquoted heredoc: only substitutions count. */
-function parse(command: string, inBody = false): Parsed | null {
+const DEPTH_CAP = 500
+const MASKED = /[\s'"`;|&<>()#\\${}]/g
+/** An expansion or a subscript as one word: no character in it ends the word, a command or a string. */
+const masked = (text: string) => text.replace(MASKED, c => String.fromCharCode(0xe100 + (c.charCodeAt(0) & 0xff)))
+const unmasked = (text: string) => text.replace(/[\uE100-\uE1FF]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xe100))
+/** In an expansion, a quoted text or a group that ends it at the same place in each shell, whether its quotes and braces count or not. An
+ *  escape in a `$'…'` is one of a control character: bash 3.2 may read the character of another one (`\x24`) as syntax. */
+const PLAIN = /'[^'"`$\\{}]*'|\$'(?:[^'"`$\\{}]|\\(?:[abefnrtvE]|x[01][\da-fA-F]|0[0-3][0-7]))*'/y
+const PLAIN_LAST = /(?:'[^'"`$\\]*'|\{[\w ,.:/-]*\})(?=\})/y
+/** The heredocs, pipelines and substitutions of `command`; null when their ends, or those of a word or a command, are not
+ *  certain. `inBody` reads it as the text of an unquoted heredoc: only substitutions count. */
+function read(command: string, inBody = false): Parsed | null {
   const open: string[] = []
   const pending: { end: string; tabs: boolean; quoted: boolean }[] = []
   const bodies: Body[] = []
   const subs: string[] = []
-  const sums: string[] = []
-  let evaluates = false
+  const strings: Span[] = []
+  const quotes: number[] = []
+  let ran = -1
   let raw = ''
   const outer: { out: string; at: number }[] = []
   let out = ''
   let from = 0
+  // the character before `from` as the words read it
+  let tail = ''
   let escaped = -2
   let sure = true
+  let files = false
+  const outside: string[] = []
+  const skipTo = (i: number, last: string) => {
+    from = i
+    tail = last
+  }
   const enter = (kind: string, at: number, size: number) => {
     open.push(kind)
     outer.push({ out: out + command.slice(from, at), at })
     out = ''
-    from = at + size
+    skipTo(at + size, '')
+  }
+  /** An expansion or a subscript, from its `${` or `[` to its end. */
+  const hold = (kind: string, i: number) => {
+    open.push(kind)
+    outside.push(out + command.slice(from, i + kind.length))
+    out = ''
+    skipTo(i + kind.length, kind)
+  }
+  const release = (i: number) => {
+    open.pop()
+    out = outside.pop()! + masked(out + command.slice(from, i)) + command[i]
+    skipTo(i + 1, command[i]!)
+  }
+  const inString = () => {
+    let i = open.length - 1
+    while (open[i] === '${') i--
+    return open[i] === '"'
+  }
+  /** Where the plain text or group at `i` of an expansion ends, else 0. */
+  const plainEnd = (i: number) => {
+    PLAIN.lastIndex = PLAIN_LAST.lastIndex = i
+    return PLAIN.test(command) ? PLAIN.lastIndex : open[open.length - 2] !== '${' && PLAIN_LAST.test(command) ? PLAIN_LAST.lastIndex : 0
   }
   const leave = (i: number, size: number) => {
     const inner = out + command.slice(from, i)
@@ -219,56 +226,82 @@ function parse(command: string, inBody = false): Parsed | null {
     // the `)` of a case arm ends no substitution
     if (/(?:^|[\s;&|(])case\s/.test(inner) || pending.length > 0) sure = false
     const arithmetic = open.pop() === '(('
-    if (arithmetic) sums.push(inner)
-    else if (!body) subs.push(inner)
-    out = before + (arithmetic ? (command[at] === '(' ? '1 ' : '1') : body ? `${body}\uE004` : standIn(inner))
-    from = i + size
+    if (!arithmetic && !body) subs.push(inner)
+    out = before + (arithmetic ? (command[at] === '(' ? `${SUM} ` : '1') : body ? `${body}\uE004` : standIn(inner.trim()))
+    ran = i + size
+    skipTo(ran, arithmetic ? ' ' : '_')
     if (outer.length === 0) raw += `${command.slice(at, from)}\n`
+  }
+  const quote = (kind: string, at: number) => {
+    open.push(kind)
+    quotes.push(at)
+  }
+  const unquote = (i: number) => {
+    open.pop()
+    const start = quotes.pop()!
+    if (start < ran) return
+    while (strings.length > 0 && strings[strings.length - 1]!.start > start) strings.pop()
+    strings.push({ start, end: i + 1 })
   }
   for (let i = 0; i < command.length && sure; i++) {
     const c = command[i]
     const top = open[open.length - 1]
     const text = top === '"' || (inBody && !top)
-    const before = () => (i > from ? command[i - 1]! : (out[out.length - 1] ?? ''))
-    if (c === '$' && top !== "'" && top !== "$'" && readsMore(command, i)) evaluates = true
+    const before = () => (i > from ? command[i - 1]! : tail)
+    if (open.length > DEPTH_CAP) return null
     // backticks take one level of backslashes off
     if (c === '\\' && open.includes('`')) return null
-    if (c === "'" && (top === c || top === "$'")) open.pop()
+    if (c === "'" && (top === c || top === "$'")) unquote(i)
     else if (top === "'") continue
     else if (c === '\\') {
-      if (command[i + 1] === '\n') {
+      const next = command[i + 1] ?? ''
+      if (next === '\n') {
+        const last = before()
         out += command.slice(from, i)
-        from = i + 2
+        skipTo(i + 2, last)
+      } else if ((top ? /\($/.test(top) : !inBody) && /[<>|&]/.test(next)) {
+        // quoted, so that it is no part of the operator after it (`echo \>& x`)
+        out += `${command.slice(from, i)}"${next}"`
+        skipTo(i + 2, next)
       }
-      escaped = ++i
+      i++
+      if (next !== '\n') escaped = i
     } else if (top === "$'") continue
     else if (c === '`') {
       if (top === '`') leave(i, 1)
       else if (open.includes('`')) return null
       else enter('`', i, 1)
     } else if (c === '"' && !(inBody && !top)) {
-      if (top === '"') open.pop()
-      else open.push('"')
+      if (top === '"') unquote(i)
+      else quote('"', i)
     } else if (command.startsWith('$(', i)) {
       const size = command[i + 2] === '(' ? 3 : 2
       enter(size === 3 ? '((' : '$(', i, size)
       i += size - 1
-    } else if (text) continue
-    else if (c === "'") open.push("'")
+    } else if (inBody && !top) continue
+    // zsh's `${(j:}:)X}`: a delimiter may be a character that ends something else
+    else if (command.startsWith('$[', i) || command.startsWith('${(', i)) return null
+    else if (command.startsWith('${', i)) hold('${', i++)
+    else if (text) continue
+    else if (top === '${' && (c === '{' || (/^\$?'/.test(command.slice(i, i + 2)) && inString())) && plainEnd(i) > 0) i = plainEnd(i) - 1
+    // in `"${…}"` a `'` quotes after some operators only; a no-break space ends no word in a shell; zsh's `>&|`
+    else if (((c === "'" || command.startsWith("$'", i)) && inString()) || /[^\S \t\r\n]/.test(c!) || (c === '|' && /^>&$/.test(command.slice(Math.max(0, i - 2), i)))) return null
+    else if (c === "'") quote("'", i)
     else if (command.startsWith("$'", i)) {
       // `$$'…'`: the process id and a plain quote
       if (command[i - 1] === '$' && escaped !== i - 1) return null
-      open.push("$'")
-      i++
-    } else if (command.startsWith('${', i) || (c === '[' && /[\w$]/.test(before()))) {
-      open.push(c === '[' ? c : '${')
-      i += c === '[' ? 0 : 1
-    } else if (c === '}' || c === ']') {
-      if (top === (c === '}' ? '${' : '[')) open.pop()
+      quote("$'", i++)
+    } else if ((c === '{' && top === '${') || (top === '[' && /[;|&<>()\n]/.test(c!))) return null
+    else if (c === '[' && top !== '${' && top !== '((' && /[\w$]/.test(before())) hold('[', i)
+    else if (c === '}' || c === ']') {
+      if (top === (c === '}' ? '${' : '[')) release(i)
     } else if (c === '(') {
-      // `<(`, `>(`, `$\<newline>(`
-      if (/[$<>]/.test(before())) return null
-      if (command[i + 1] === '(') enter('((', i++, 2)
+      // `$\<newline>(`
+      if (before() === '$') return null
+      if (/[<>]/.test(before()) || /(?:^|[\s;|&(<>])=$/.test(command.slice(Math.max(0, i - 2), i))) {
+        files = true
+        enter('$(', i, 1)
+      } else if (command[i + 1] === '(') enter('((', i++, 2)
       else open.push('(')
     } else if (c === ')') {
       // `$((a); b)`: a subshell, no arithmetic
@@ -278,20 +311,21 @@ function parse(command: string, inBody = false): Parsed | null {
       else if (top === '(') open.pop()
     } else if (top === '((' || top === '${') continue
     else if (c === '#' && /^$|[\s;|&()]/.test(before()) && escaped !== i - 1) {
+      // zsh's `*(#qN)`
+      if (before() === '(' && /[^\s;|&(]/.test(command[i - 2] ?? ' ')) return null
       const nl = command.indexOf('\n', i)
       out += command.slice(from, i)
-      from = nl < 0 ? command.length : nl
+      skipTo(nl < 0 ? command.length : nl, '')
       i = from - 1
     } else if (command.startsWith('<<<', i)) i += 2
     else if (command.startsWith('<<', i)) {
       START.lastIndex = i
       const m = START.exec(command)
-      // in `$[ … ]`, a subscript or `${…}` it may be a shift
-      if (!m || inBody || open.includes('[') || open.includes('${') || bodies.length + pending.length >= BODIES_CAP) return null
+      if (!m || inBody || bodies.length + pending.length >= BODIES_CAP) return null
       out += `${command.slice(from, i)} ${mark(bodies.length + pending.length)} `
       pending.push({ end: (m[1] ?? m[2] ?? m[3])!, tabs: m[0][2] === '-', quoted: m[3] === undefined })
       i += m[0].length - 1
-      from = i + 1
+      skipTo(i + 1, ' ')
     } else if (c === '\n' && pending.length > 0) {
       out += command.slice(from, i + 1)
       let at = i + 1
@@ -304,56 +338,25 @@ function parse(command: string, inBody = false): Parsed | null {
         at = Math.min(line.lastIndex + 1, command.length)
         bodies.push({ start, stop: last.index, end: at, quoted: h.quoted })
       }
-      from = at
+      skipTo(at, '\n')
       i = at - 1
     }
   }
   if (!sure || open.length > 0 || pending.length > 0) return null
   const main = inBody ? [] : pipelines(out + command.slice(from))
-  return { bodies, main, all: [...main, ...subs.flatMap(pipelines)], raw, sums, evaluates }
+  return { bodies, main, all: [...main, ...subs.flatMap(pipelines)], raw, strings, files }
 }
-
-/** A stage cut where a command starts with no separator before it: past the `)`, `]]` or `}` that ends a condition, a loop's head or
- *  a group (`if (a) then b`, `for ((…)) { b`, zsh's `if [[ a ]] b`). */
-function restarts(stage: string): string[] {
-  const cuts = [0]
-  let last = ''
-  let test = false
-  let ended = false
-  for (const { 0: t, index } of stage.matchAll(TOKEN)) {
-    const own = t === ')' || isMark(t) || /^\d*[<>]/.test(t) || /^\d*[<>]/.test(last)
-    if (ended && !own) cuts.push(index)
-    // the `1` is a `((…))`
-    ended = t === ')' || t === '}' || (test && t === ']]') || (t === '1' && last === 'for') || (ended && own)
-    test ||= t === '[['
-    last = t
-  }
-  return cuts.map((at, i) => stage.slice(at, cuts[i + 1]))
+/** The same; null where it is not certain too what a program reads or writes. */
+function parse(command: string, inBody = false): Parsed | null {
+  const parsed = read(command, inBody)
+  return parsed?.files ? null : parsed
 }
 
 const pipelines = (text: string): Stage[][] =>
-  splitUnquoted(text.replace(/(\|&?|&&)[ \t]*\n\s*/g, '$1 '), LINE_SEP).flatMap(line => {
-    const all: Stage[][] = [[]]
-    for (const stage of splitUnquoted(line, STAGE_SEP)) restarts(stage).forEach((s, i) => (i > 0 ? all.push([stageOf(s, literal)]) : all[all.length - 1]!.push(stageOf(s, literal))))
-    return all
-  })
+  splitUnquoted(text.replace(/(\|&?|&&)[ \t]*\n\s*/g, '$1 '), LINE_SEP).map(line => splitUnquoted(line, STAGE_SEP).map(s => stageOf(s, literal)))
 
-const matchAt = (re: RegExp, text: string, i: number) => {
-  re.lastIndex = i
-  return re.test(text)
-}
-/** Whether the `$` at `i` starts an expansion that does more than read a variable. */
-const readsMore = (text: string, i: number) => (text[i + 1] === '{' ? !matchAt(READS_VAR, text, i) : matchAt(EVALUATES, text, i))
-
-/** The word a substitution becomes: a number, a document's path, `$_` for ids and names, `$__` for any other text. */
-const standIn = (inner: string) =>
-  inner.includes('\n') ? '$__' : COUNTS.test(inner) ? '1' : TEMP_FILE.test(inner) ? '/tmp/_.md' : NAMES.test(inner.replace(/['"]/g, '').trim().replace(/ +/g, ' ')) ? '$_' : '$__'
-
-function gitVerb(words: string[]): string {
-  let i = 1
-  while (words[i] === '-C' || words[i] === '--no-pager' || (words[i] === '-c' && GIT_CONFIG.test(words[i + 1] ?? ''))) i += words[i] === '--no-pager' ? 1 : 2
-  return words[i] ?? ''
-}
+/** The word a substitution becomes: a number, a document's path, `$__` for any other text. */
+const standIn = (inner: string) => (inner.length > 300 || inner.includes('\n') ? '$__' : COUNTS.test(inner) ? '1' : TEMP_FILE.test(inner) ? '/tmp/_.md' : '$__')
 
 /** Where the words of a shell or an interpreter name a real script file, else 0. */
 function scriptAt(words: string[]): number {
@@ -372,73 +375,45 @@ const CODE_RUNNER = /(?:^|\/)(?:manage\.py$|(?:node_modules|site-packages)\/)|^(
 /** An interpreter with a real script file: its stdin and arguments are that script's data. */
 const runsScript = (words: string[]) => INTERPRETER.test(words[0] ?? '') && scriptAt(words) > 0 && !words.slice(1).some(w => CODE_RUNNER.test(w))
 
-/** A program whose stdin or argument may be a body: it hands it on as text or sends it away. */
-const takesData = (words: string[]) =>
-  FILTER.test(words[0] ?? '') || runsScript(words) || /^(?:curl|pbcopy)$/.test(words[0] ?? '') || (words[0] === 'git' && /^(?:commit|tag|notes|merge)$/.test(gitVerb(words))) ||
-  (words[0] === 'gh' && /^(?:pr|issue|api|release|gist)$/.test(words[1] ?? ''))
 const assigns = ({ words }: Stage) => words.length > 0 && words.every(w => ASSIGN.test(w))
 const toFile = (path: string) => !/^\/dev\/(?:null|stdout|stderr)$/.test(path)
-/** What the command gives its variables, by assignments and `for` lists, and which of them may hold an option or no number. */
-interface Vars {
-  values: Map<string, string[]>
-  options: Set<string>
-  texts: Set<string>
-}
 const refs = (w: string) => [...w.matchAll(/\$\{?[#!]?(\w+)/g)].map(m => m[1]!)
-/** A `${X%…}`, `${X/…}` or `${X:-…}` that may leave a text with a dash. */
-const cuts = (w: string, values: Map<string, string[]>) =>
-  [...w.matchAll(/\$\{#?(\w+)([^}]+)\}?/g)].some(([, name, rest]) => rest!.replace(/^:?-/, '').includes('-') || (values.get(name!) ?? []).some(v => /[-$\uE000]/.test(v)))
-
-function varsOf(stages: Stage[]): Vars {
-  const values = new Map<string, string[]>()
-  const add = (name: string, value: string) => values.set(name, [...(values.get(name) ?? []), value])
+/** What the command gives its variables, by assignments and `for` lists. */
+function valuesOf(stages: Stage[], values = new Map<string, string[]>()): Map<string, string[]> {
+  const add = (name: string, value: string) => {
+    const known = values.get(name)
+    if (known) known.push(value)
+    else values.set(name, [value])
+  }
   for (const { words } of stages) {
-    for (const w of words) if (ASSIGN.test(w)) add(/^\w+/.exec(w)![0], w.slice(w.indexOf('=') + 1))
-    if (words[0] === 'for') for (const w of words.slice(3)) add(words[1] ?? '', w)
-  }
-  /** The names with a value `own` finds, or one that takes such a name. */
-  const spread = (own: (v: string) => boolean) => {
-    const found = new Set<string>()
-    for (let size = -1; size < found.size;) {
-      size = found.size
-      for (const [name, all] of values) if (all.some(v => own(v) || refs(v).some(n => found.has(n)))) found.add(name)
+    const sets = words.some(w => /^(?:read|printf|mapfile|readarray|getopts|vared)$/.test(w))
+    for (const w of words) {
+      const [, name, more] = /^(\w+)(\+?=)/.exec(w) ?? []
+      // `$`: a value that the command does not show
+      if (name) add(name, more === '=' ? w.slice(name.length + 1) : '$')
+      else if (sets && /^[a-zA-Z_]\w*$/.test(w)) add(w, '$')
+      if (w.includes('${')) for (const m of w.matchAll(/\$\{(\w+):?=/g)) add(m[1]!, '$')
     }
-    return found
+    // `for x in a b`, zsh's `for x (a b)`; `for x do` takes the arguments
+    if (/^(?:for|foreach|select)$/.test(words[0] ?? '') && words[2] !== 'do') for (const w of words.slice(words[2] === 'in' ? 3 : 2)) add(words[1]!, w)
   }
-  return {
-    values,
-    options: spread(v => /\uE000|\$__|(?:^|\s)-(?=\S|$)|\s$/.test(v) || cuts(v, values)),
-    texts: spread(v => !/^(?:-?\d*|\$\{?\w+\}?|\$[?#]|\{\d+\.\.\d+\})$/.test(v) || /^\$__?$/.test(v)),
-  }
+  return values
 }
 
-/** An argument whose expansion may add an option nobody read: an unquoted one that may hold a blank and a dash, a quoted one at
- *  the start of a word that is no option's value, one in an option's name, a brace list. */
-function hidesOption(args: string[], raw: string[], valued: RegExp | undefined, { values, options, texts }: Vars): boolean {
-  return args.some((w, i) => {
+/** An argument of a text filter whose expansion may add an option nobody read: one that starts with an expansion, one in an
+ *  option's name, a brace list. */
+const hidesOption = (args: string[], raw: string[]) =>
+  args.some((w, i) => {
     const bare = raw[i]!.replace(QUOTED, 'q')
     if (/\{.*(?:,|\.\.)/s.test(bare) && /^-|[{,]-/.test(w)) return true
-    const option = /^-[^=\s$\uE000]*(?=[$\uE000])/.exec(w)?.[0]
-    if (option && !valued?.test(option) && (w.includes('\uE000') || refs(w).some(n => texts.has(n) || /^__?$/.test(n)))) return true
-    if (!/[$\uE004]/.test(bare) && (!/^(?:\$|\uE000)/.test(w) || valued?.test(args[i - 1] ?? ''))) return false
+    if (/^-[^=\s$]*\$/.test(w) && refs(w).some(n => /^__?$/.test(n))) return true
+    if (!/\$/.test(bare) && !/^\$/.test(w)) return false
     // `$X--exec=…` with nothing in X
     const lead = /^((?:\$\w+|\$\{[^}]*\})+)-/.exec(w)?.[1]
-    if (lead && refs(lead).every(n => n !== '_' && (values.get(n) ?? ['']).includes(''))) return true
-    return /\uE004|\$__/.test(w) || cuts(w, values) || refs(w).some(n => options.has(n))
+    if (lead && refs(lead).every(n => n !== '_')) return true
+    // `${X#…-…}` may leave a text with a dash
+    return /\$__/.test(w) || [...w.matchAll(/\$\{#?\w+([^}]+)\}?/g)].some(m => m[1]!.replace(/^:?-/, '').includes('-'))
   })
-}
-
-/** Whether every name in `text` holds a number, or a value the command did not set: the shell evaluates it as arithmetic. */
-const isSum = (text: string, { texts }: Vars) =>
-  !/[\uE000\uE003`'"\\]/.test(text) && !(text.match(/[A-Za-z_]\w*/g) ?? []).some(n => texts.has(n) || /^__?$/.test(n))
-const COMPARES = /^-(?:eq|ne|lt|le|gt|ge)$/
-/** A builtin given a text it evaluates as arithmetic: `[[ X -eq 1 ]]`, zsh's `[ -t X ]`, `printf %d X`, `exit X`. */
-function sumsText(head: string, args: string[], vars: Vars): boolean {
-  const format = args[0] === '--' ? 1 : 0
-  const sums = /^(?:test|\[\[?)$/.test(head) ? args.filter((_w, i) => /^-[vtR]$/.test(args[i - 1] ?? '') || (head === '[[' && (COMPARES.test(args[i - 1] ?? '') || COMPARES.test(args[i + 1] ?? ''))))
-    : /^(?:exit|break|continue)$/.test(head) || (head === 'printf' && /%[^%\sa-zA-Z]*[*diouxXeEfFgGaA]|\$/.test(args[format] ?? '')) ? args.slice(head === 'printf' ? format + 1 : 0) : []
-  return sums.some(w => !isSum(w, vars))
-}
 
 /** An assignment that changes no program. */
 const setsData = (w: string) => ASSIGN.test(w) && (SAFE_VALUE.test(w) || !REBOUND.test(/^\w+/.exec(w)![0]))
@@ -447,108 +422,28 @@ const headOf = (words: string[]) => program(words)[0] ?? ''
 /** The words past a package runner: `npx tsc`, `yarn run eslint`. */
 const tool = (words: string[]) => words.slice(words.findIndex(w => !LAUNCHER.test(w)))
 
-const HIDES = /^(?:git|curl|sort|uniq|find|rg|sed|awk|wl-paste|touch|mkdir|printf)$/
-/** The files a stage writes, redirections apart, when it is known to run nothing; `runs` for a program not on the list, null
- *  when its arguments or what stands in front of it may run something. */
-function written(s: Stage, vars: Vars): string[] | 'runs' | null {
-  const words = program(s.words)
-  const [head = '', ...args] = words
-  if (/^command -[vV] /.test(s.words.join(' '))) return []
-  const before = s.words.slice(0, s.words.length - words.length)
-  if (!before.every(w => WRAPPER.test(w) || setsData(w) || /^(?:-[kn]|\d[\d.]*[smhd]?)$/.test(w))) return null
-  if (head === '') return before.every(w => ASSIGN.test(w) || /^(?:exec|env)$/.test(w)) ? [] : null
-  if (basename(words[scriptAt(words)]!) === 'clipboard.sh') return []
-  const raw = s.raw.slice(s.raw.length - args.length)
-  const verb = head === 'git' ? gitVerb(words) : head
-  const formats = FORMATTER.test(tool(words)[0]!)
-  // no option of these verbs runs anything
-  const checked = head === 'printf' ? 1 : /^(?:add|rm|status|branch|checkout|switch|restore|reset|rev-parse|merge-base|ls-files)$/.test(verb) && head === 'git' ? args.indexOf(verb) : args.length
-  const valued = head === 'git' && !/^(?:commit|tag|notes|merge|stash)$/.test(verb) ? undefined : VALUED[head]
-  if ((formats || HIDES.test(head)) && hidesOption(args.slice(0, checked), raw, valued, vars)) return null
-  if (sumsText(head, args, vars)) return null
-  if (formats) return tool(words).every(w => /^(?:[^-]|--(?:check|write|fix)$)/.test(w)) ? [] : null
-  if (!INERT.test(head) && !FILTER.test(head)) return 'runs'
-  if (args.some((w, i) => (REFUSED[head] ?? /^--out/).test(w) && !(head === 'gh' && valued?.test(args[i - 1] ?? '')))) return null
-  const paths = args.filter(w => !/^-|\uE000/.test(w))
-  if (/^(?:for|export)$/.test(head)) return (head === 'for' ? args.slice(0, 1) : args).every(w => setsData(w.includes('=') ? w : `${w}=x`)) ? [] : null
-  // the group, or what follows `-R`
-  if (head === 'gh') return args.slice(0, /^(?:-R|--repo)$/.test(args[0] ?? '') ? 4 : 2).some((w, i) => w.startsWith('$') && !/^(?:-R|--repo)$/.test(args[i - 1] ?? '')) ? null : []
-  if (head === 'sed') {
-    const scripts = args.filter((_w, i) => /^-[nEr]*e$/.test(args[i - 1] ?? ''))
-    return (scripts.length > 0 ? scripts : [paths[0] ?? '']).every(w => SED.test(w)) ? [] : null
-  }
-  if (head === 'curl') return /\n(?:-[^-\n]*w|--wr[\w-]*)\n@/.test(`\n${args.join('\n')}`) ? null : args.filter((_w, i) => /^(?:-[^-AbCdeEFhHmPQrtTuUwxXyYz]*o|--output)$/.test(args[i - 1] ?? ''))
-  if (head === 'uniq')
-    return args.filter(w => !/^-./.test(w) && !w.includes('\uE000')).flatMap(w => (refs(w).length === 1 && vars.values.get(refs(w)[0]!)) || [w]).flatMap(w => w.split(/\s+/)).slice(1)
-  if (head === 'git' && GIT_READ.test(words.slice(words.indexOf(verb)).join(' '))) return []
-  if (head === 'git' && (!GIT_INERT.test(verb) || (verb === 'grep' && args.some(w => /^-\w*O/.test(w))))) return null
-  // a target directory (`-t`) or a single operand leaves the name open; what may move a link gives a later write its target
-  if (/^(?:cp|mv)$/.test(verb)) {
-    const files = paths.slice(verb === head ? 0 : paths.indexOf(verb) + 1)
-    const to = files.pop() ?? ''
-    if (files.length === 0 || !args.every(w => /^(?:[^-]|-[afiknLpPrRv]+$)/.test(w))) return null
-    return [...(to.endsWith('/') ? files.map(f => to + basename(f).replace(/^\*(?=\.\w+$)/, '_')) : [to]), ...(verb === 'mv' || args.some(w => /^-\w*[aPrR]/.test(w)) ? files : [])]
-  }
-  return []
-}
-
-/** Whether a pipeline stage hands on or prints what it reads, and neither runs any of it nor saves it to a file. */
+/** Whether a pipeline stage is a text filter that hands on or prints what it reads, and neither runs any of it nor saves it to a file. */
 export function onlyPrints(text: string): boolean {
   const s = stageOf(text, literal)
-  const files = written(s, varsOf([]))
-  return Array.isArray(files) && ![...files, ...s.writes].some(toFile)
-}
-
-/** Whether a program runs only what the project already holds: a script file, a package script, a test runner. When the command
- *  writes a document (`wrote`), an argument that may name it is refused. */
-function runsProject(words: string[], wrote: boolean): boolean {
-  const known = (w: string) => /^-(?:-|-?[a-zA-Z][\w-]*)$/.test(w) || SOURCE.test(w) || /^[\w./-]+\.json$/.test(w)
-  // the message of a commit beside it lies in the git directory
-  const harmless = (w: string) => (wrote ? known(w) : !/\.git(?:\/|$)|EDITMSG/i.test(w))
-  const [head = '', verb = ''] = words
-  if (CHECKER.test(tool(words)[0]!)) return tool(words).slice(1).every(w => w === '.' || harmless(w))
-  if (/^(?:npm|pnpm|yarn|bun)$/.test(head)) {
-    const at = verb === 'run' && /^[\w:-]+$/.test(words[2] ?? '') ? 3 : /^(?:ci|install|t|test|lint|build|typecheck|check|format)$/.test(verb) ? 2 : 0
-    return at > 0 && words.slice(at).every(harmless)
+  const words = program(s.words)
+  const [head = '', ...args] = words
+  if (!TEXT_FILTER.test(head)) return false
+  const before = s.words.slice(0, s.words.length - words.length)
+  if (!before.every(w => WRAPPER.test(w) || setsData(w) || /^(?:-[kn]|\d[\d.]*[smhd]?)$/.test(w))) return false
+  if (head in REFUSED && hidesOption(args, s.raw.slice(s.raw.length - args.length))) return false
+  if (args.some(w => (REFUSED[head] ?? /^--out/).test(w))) return false
+  if (head === 'sed') {
+    const scripts = args.filter((_w, i) => /^-[nEr]*e$/.test(args[i - 1] ?? ''))
+    if (!(scripts.length > 0 ? scripts : [args.find(w => !/^-/.test(w)) ?? '']).every(w => SED.test(w))) return false
   }
-  if (/^python[\d.]*$/.test(head) && verb === '-m') return /^(?:pytest|unittest)$/.test(words[2] ?? '') && words.slice(3).every(harmless)
-  const at = scriptAt(words)
-  return at > 0 && words.slice(at + 1).every(harmless)
+  // uniq writes its second operand
+  const copies = head === 'uniq' ? args.filter(w => !/^-./.test(w)).flatMap(w => w.split(/\s+/)).slice(1) : []
+  return ![...copies, ...s.writes].some(toFile)
 }
 
 /** What the shell runs in a body while it expands it; null when the ends of its substitutions are not certain. */
 const expansions = (command: string, b: Body) =>
   parse(b.quoted ? '' : command.slice(b.start, b.stop).replace(/\\(\n|.)/gs, (m, c) => (c === '\n' ? '' : m)), true)
-
-/** What stays of each body of a command nothing in it can run; null when any part of the command is not on the list. */
-function dataBodies(command: string, parsed: Parsed): string[] | null {
-  const { all, bodies } = parsed
-  const runs = bodies.map(b => expansions(command, b))
-  if (runs.includes(null) || bodies.some(b => /^\t*#!/.test(command.slice(b.start, b.stop)))) return null
-  const parts = [parsed, ...runs.map(r => r!)]
-  const stages = parts.flatMap(p => p.all).flat()
-  const vars = varsOf(stages)
-  if (stages.some(s => s.defines) || parts.some(p => p.evaluates || !p.sums.every(t => isSum(t, vars)))) return null
-  const holders = bodies.map((_b, n) => stages.find(s => s.words.some(w => w.includes(mark(n)))))
-  if (!holders.every(s => s && (assigns(s) || takesData(program(s.words))))) return null
-  const effects = stages.map(s => written(s, vars))
-  if (effects.includes(null)) return null
-  const files = [...stages.flatMap(s => s.writes), ...effects.flatMap(e => (Array.isArray(e) ? e : []))].filter(toFile)
-    .flatMap(f => {
-      const known = vars.values.get(/^\$\{?(\w+)\}?$/.exec(f)?.[1] ?? '')
-      return known?.every(v => !/\s/.test(v)) ? known : [f]
-    })
-  const moved = stages.some(s => /^(?:cd|pushd)$/.test(headOf(s.words)) && s.words.slice(1).some(w => DOT_PATH.test(`${w}/`) || /[$~*]/.test(w)))
-  if (!files.every(f => !BUILD_FILE.test(f) && (DOCUMENT.test(f) || (SOURCE.test(f) && !DOT_PATH.test(f) && !moved)))) return null
-  const runners = stages.filter((_s, i) => effects[i] === 'runs')
-  const kept = runs.map(r => r!.raw)
-  if (runners.length === 0) return kept
-  // a script of the project may run its stdin
-  const fed = (s: Stage, i: number) =>
-    (i > 0 || s.reads.some(toFile)) && (s.grouped || s.words.includes('exec') || (runners.includes(s) && (files.length > 0 || !runsScript(program(s.words)))))
-  return files.every(f => DOCUMENT.test(f) && !RUN_DOCUMENT.test(f)) && !holders.some(s => assigns(s!)) && !all.some(p => p.some(fed)) &&
-    runners.every(s => runsProject(program(s.words), files.length > 0)) ? kept : null
-}
 
 const executes = (head: string) => SHELL.test(head) || INTERPRETER.test(head) || EXECUTOR.test(head) || /^[$~./]|^source$/.test(head)
 /** A shell or an interpreter, also behind a wrapper or a package runner (`npx tsx`, `uv run`), that runs its stdin or an
@@ -580,43 +475,367 @@ function isRun(n: number, { all, main }: Parsed): boolean {
   return names.length > 0 && rest.some(p => p.some(s => executes(headOf(s.words))) && p.some(reaches))
 }
 
-/** Each git command with a word of more than one line, a shell's `-c` text included, on one line without its message: a flag
- *  after the message stays in sight. */
+/** Each git command with a word of more than one line, on one line without its message: a flag after the message stays in sight. */
 function gitLines(all: Stage[][]): string[] {
   return all.flat().flatMap(({ words: every }) => {
     if (!every.some(w => /[\n\uE000]|\$_/.test(w))) return []
-    const nested = every.some(w => SHELL.test(basename(w)) || w === 'eval') ? every.filter(w => w.includes('\n')) : []
     // past a case pattern, a function's head or a wrapper
     const at = every.findIndex(w => basename(w) === 'git')
     const line = every.slice(at + 1).map((w, i) =>
       /^(?:-[a-ln-zA-EG-Z]*[mF]|--message|--file)$/.test(every[at + i]!) ? 'x' : (/^(-[a-ln-zA-EG-Z]*[mF])./s.exec(w)?.[1] ?? (/^[\w@%+=:,./~^\\-]+$/.test(w) ? w : 'x')))
-    return [...nested.flatMap(w => gitLines(parse(w.replace(/\uE003/g, '$'))?.all ?? [])), ...(at < 0 ? [] : [`git ${line.join(' ')}`])]
+    return at < 0 ? [] : [`git ${line.join(' ')}`]
   })
 }
 
-/** `command` with what stays of each body in its place; null leaves the body. */
-const replaced = (command: string, bodies: Body[], kept: (string | null)[]) =>
-  bodies.reduceRight((text, b, n) => (kept[n] == null ? text : text.slice(0, b.start) + kept[n] + text.slice(b.end)), command)
+/** The pipelines of the texts of more than one line that name git: `bodies`, and the words of `stages`, also with the escapes of a
+ *  `"…"` off. */
+function linesGiven(bodies: string[], stages: Stage[]): Stage[][] {
+  const named = (t: string) => t.includes('\n') && /\bgit\b/.test(t)
+  const words = stages.flatMap(s => [...s.words, ...s.reads]).filter(named).map(w => unmasked(w.replace(ASSIGN, '')).replace(/\uE003/g, '$'))
+  let left = TEXT_CAP
+  return [...new Set([...bodies.filter(named), ...words, ...words.map(w => w.replace(/\\(["\\`])/g, '$1'))])]
+    .filter(t => (left -= t.length) >= 0).flatMap(t => read(t)?.all ?? [])
+}
+
+/** `command` with each span as its text; the spans stand in order. */
+function replaced(command: string, edits: (Span & { text: string })[]): string {
+  let at = 0
+  let out = ''
+  for (const e of edits) {
+    out += command.slice(at, e.start) + e.text
+    at = e.end
+  }
+  return out + command.slice(at)
+}
+
+/** The pipelines with each stage cut past the end of a condition, a loop's head or a group: there another command starts. */
+function restarted(pipeline: Stage[]): Stage[][] {
+  const all: Stage[][] = [[]]
+  for (const s of pipeline) {
+    const cuts = new Set([0])
+    let next = 0
+    for (const { at, past } of s.starts) {
+      if (!/^(?:[)}]|\]\]|\uE002)$/.test(past)) continue
+      next = Math.max(next, at)
+      while (next < s.words.length && (isMark(s.words[next]!) || KEYWORD.test(s.words[next]!))) next++
+      if (next < s.words.length) cuts.add(next)
+    }
+    ;[...cuts].forEach((at, i, each) => {
+      const piece = { ...s, words: s.words.slice(at, each[i + 1]) }
+      if (i > 0) all.push([piece])
+      else all[all.length - 1]!.push(piece)
+    })
+  }
+  return all
+}
 
 /** For the drafter rule: the command without the heredoc bodies that no shell or interpreter in it runs. */
 export function withoutHeredocs(command: string): string {
   const parsed = command.includes('<<') ? parse(command) : null
+  // `main` leads `all`, and isRun tells the pipelines of the two apart by identity
+  if (parsed) {
+    const main = parsed.main.flatMap(restarted)
+    Object.assign(parsed, { main, all: [...main, ...parsed.all.slice(parsed.main.length).flatMap(restarted)] })
+  }
   // `C=x.cjs; node $C <<EOF`: the script file is known
-  const { values } = varsOf(parsed?.all.flat() ?? [])
+  const values = valuesOf(parsed?.all.flat() ?? [])
   for (const s of parsed?.all.flat() ?? [])
     s.words = s.words.map(w => {
       const [path, ...more] = values.get(/^\$\{?(\w+)\}?$/.exec(w)?.[1] ?? '') ?? []
       return path && more.length === 0 && /^(?!\$__?$)[\w./~@+${}-]+$/.test(path) ? path : w
     })
-  return parsed ? replaced(command, parsed.bodies, parsed.bodies.map((b, n) => (isRun(n, parsed) ? null : (expansions(command, b)?.raw ?? null)))) : command
+  if (!parsed) return command
+  return replaced(command, parsed.bodies.flatMap((b, n) => {
+    const text = isRun(n, parsed) ? null : expansions(command, b)?.raw
+    return text == null ? [] : [{ ...b, text }]
+  }))
 }
 
-/** For the git-hooks guard: the command without its heredoc bodies when nothing in it can run them, and with a one-line copy
- *  of each git command that has a multi-line argument (the script reads line by line). */
+type Known = (w: string) => string
+/** Reads a word with the variables that the command gives one short, plain value. */
+const readerOf = (values: Map<string, string[]>): Known => w => {
+  let text = w
+  // a value may name another variable
+  for (let i = 0; i < 5 && text.includes('$'); i++) {
+    const next = text.replace(/\$(?:(\w+)|\{(\w+)\})/g, (m, name, braced) => {
+      const list = values.get(name ?? braced)
+      const value = list?.length === 1 ? list[0]! : ''
+      return value.length < 300 && /^[\w./~@+${}-]+$/.test(value) ? value : m
+    })
+    if (next === text || next.length > w.length + 1000) break
+    text = next
+  }
+  return text
+}
+
+const STARTS_CAP = 50
+const ASSIGNED = /^\w+(?:\[.*\])?\+?=/s
+/** The commands that a stage may run: from each place where one may start, past assignments, keywords and wrappers, without the marks
+ *  of its stdin. A path after a wrapper's option may be its value or the program, so it counts as one (`stdbuf -o L ./x`). An empty
+ *  one: nothing but a wrapper or a redirection. */
+function commandsOf(s: Stage, known: Known): string[][] {
+  const found: string[][] = []
+  // a pattern: what may be any program
+  const unknown = [['*'], ['*']]
+  if (s.starts.length > STARTS_CAP) return unknown
+  for (const start of new Set([0, ...s.starts.map(({ at }) => at)])) {
+    const words = s.words.slice(start).filter((w, i, all) => !isMark(w) && !(/^\d+$/.test(w) && isMark(all[i + 1] ?? ''))).map(known)
+      .flatMap((w, i, all) => (/^(?:-\w*S|--split-string)$/.test(all[i - 1] ?? '') ? w.split(/\s+/) : [w]))
+    let wrapper = ''
+    let ended = false
+    let first = true
+    for (let i = 0; i < words.length && !ended; i++) {
+      const w = words[i]!
+      if (wrapper === 'command' && /^-[pvV]*[vV]/.test(w)) break
+      if (WRAPPER.test(basename(w)) || /^(?:time|coproc)$/.test(basename(w))) wrapper = basename(w)
+      else if (!KEYWORD.test(w) && !ASSIGNED.test(w) && !((wrapper || start === 0) && /^-/.test(w)) && !(wrapper && /^\d[\d.]*[smhd]?$/.test(w))) {
+        if (first || /[/$\uE000]|^(?:\.|source)$/.test(w)) found.push(words.slice(i))
+        if (found.length > STARTS_CAP) return unknown
+        first = false
+        ended = !(wrapper && /^-[^=]*$/.test(words[i - 1] ?? ''))
+      }
+    }
+    if (!ended) found.push([])
+  }
+  return found
+}
+
+/** Whether the shell makes the name of the program: of a variable, a substitution, a glob, a brace list or zsh's `=sh`. */
+const isMade = (head: string) => /^[$\uE000]|[$\uE000][^/]*$/.test(head) || isPattern(head)
+/** `/bin/s[h]`, `{bash,-s}`, `=sh`, zsh's `{cmd}`; not `[`, `[[`. */
+const isPattern = (head: string) => /^=|[*?[{]/.test(head.replace(/\$\{[^}]*\}?|\$\?|^\[\[?$/g, ''))
+
+/** Where the words of a command name a shell or a builtin that runs text: at any place, for a program may start one
+ *  (`docker exec c sh`); a text filter starts none. A program of unknown name may be a shell. */
+function shellsAt(words: string[]): number[] {
+  const head = words[0] ?? ''
+  const made = isMade(head) || /^(?:source|\.)$/.test(head)
+  if (!made && TEXT_FILTER.test(basename(head))) return []
+  // `rg --pre` runs a program
+  if (basename(head) === 'rg' && !words.some(w => /^--pre|[$\uE000]/.test(w))) return []
+  const found = words.flatMap((w, i) => {
+    const path = w.replace(/^(?:--[\w-]+)?=|\$\{\w+:?-([^{}]*)\}/g, '$1')
+    return (i > 0 || !made) && (SHELL.test(basename(path)) || RUNS_TEXT.test(basename(path)) || /\bbin\/[^/]*[*?[{]/.test(path)) ? [i] : []
+  })
+  return made ? [0, ...found.slice(0, 9)] : found[0] === 0 ? [0] : found.slice(0, 9)
+}
+
+/** How many words after a shell's name are its options, with the values of those that take one. */
+function optionsOf(words: string[]): number {
+  let i = 0
+  while (/^[-+]/.test(words[i] ?? '')) i += /^(?:[-+][a-z]*o|--(?:rcfile|init-file|emulate))$/i.test(words[i]!) ? 2 : 1
+  return i
+}
+const RUNS_ARGUMENT = /^-[a-z]*c/i
+
+/** The texts on the command line that a shell named in `words` runs. */
+function textsFor(words: string[]): string[] {
+  return shellsAt(words).flatMap(at => {
+    const name = basename(words[at]!)
+    const rest = words.slice(at + 1)
+    if (name === 'alias') return rest.map(w => w.slice(w.indexOf('=') + 1))
+    // the command may start at any word: `ssh -p 1 host ls`, `su bob -c ls`
+    if (/^(?:ssh|su)$/.test(name)) return rest.slice(0, 9).map((w, i) => (name === 'su' ? w : rest.slice(i).join(' ')))
+    const end = optionsOf(rest)
+    if (RUNS_TEXT.test(name)) return [rest.slice(end).join(' ')]
+    return rest.slice(0, end).some(w => RUNS_ARGUMENT.test(w)) ? [rest[end] ?? ''] : []
+  })
+}
+
+const TEXT_CAP = 300_000
+/** How many words all the commands of a command line may have together, one in several commands counted in each. */
+const WORDS_CAP = 200_000
+/** Adds to `all` the pipelines of the texts on the command line that a shell in it runs (`sh -c "…"`, `eval "…"`), and theirs; false
+ *  where the parse of one is not certain or there is too much to read. */
+function addTexts(all: Stage[][], values: Map<string, string[]>, known: Known): boolean {
+  let left = TEXT_CAP
+  let words = WORDS_CAP
+  let sure = true
+  for (const pipeline of all)
+    for (const s of pipeline) {
+      words -= s.starts.length * s.words.length
+      const commands = words < 0 ? [] : commandsOf(s, known)
+      for (const c of commands) words -= c.length
+      if (words < 0) return false
+      for (const text of commands.flatMap(textsFor).map(w => w.replace(/\uE003/g, '$'))) {
+        left -= text.length
+        const parsed = left < 0 ? null : read(text)
+        if (!parsed || parsed.files) sure = false
+        for (const p of [...(parsed?.all ?? []), ...(parsed?.bodies ?? []).flatMap(b => expansions(text, b)?.all ?? [])]) {
+          all.push(p)
+          valuesOf(p, values)
+        }
+      }
+    }
+  return sure
+}
+
+const NAMES_CAP = 50
+/** The name of a file in lower case, each part that the command does not show, or that has more than one spelling (`é`), as one `$`;
+ *  without the `!` of zsh's `>!f`. */
+function fileName(path: string): string {
+  const name = basename(path.replace(/\$\{[^}]*\}?|\$(?:\w+|[@*])|\uE000\d+\uE001\uE004?|[^\x00-\x7f]/g, '$')).replace(/^!|\$(?=\$)/g, '').toLowerCase()
+  return name.length > 255 ? '$' : name
+}
+/** Whether two such names may be one file, by what follows the last `$` of each. */
+const mayBe = (a: string, b: string) => {
+  if (!a.includes('$') && !b.includes('$')) return a === b
+  const [x, y] = [a, b].map(n => n.slice(n.lastIndexOf('$') + 1)) as [string, string]
+  return x.endsWith(y) || y.endsWith(x)
+}
+
+/** Whether a shell in the command is given a text that its own line does not show: a heredoc body, a file the command writes or an
+ *  expansion, as its stdin, its argument, its script file or the command itself. A program of unknown name may be a shell. */
+function feedsShell(all: Stage[][], values: Map<string, string[]>, known: Known): boolean {
+  const stages = all.flat()
+  const names = new Map<string, string[]>()
+  const namesOf = (path: string): string[] => {
+    const text = known(path)
+    const seen = names.get(text)
+    if (seen) return seen
+    const each = values.get(/^\$\{?(\w+)\}?$/.exec(text)?.[1] ?? '') ?? [text]
+    // unquoted, a value with blanks is several files
+    const list = each.length > NAMES_CAP ? ['$'] : each.flatMap(v => [v, ...(/\s/.test(v) ? v.split(/\s+/) : [])]).map(v => fileName(known(v)))
+    names.set(text, list)
+    return list
+  }
+  const commands = new Map(stages.map(s => [s, commandsOf(s, known)]))
+  const teed = stages.filter(s => commands.get(s)!.some(([head]) => basename(head ?? '') === 'tee')).flatMap(s => s.raw.filter(w => !isMark(w)).map(literal)).filter(w => basename(known(w)) !== 'tee')
+  const found = new Set([...stages.flatMap(s => s.writes), ...teed].filter(toFile).flatMap(namesOf).filter(Boolean))
+  const wrote = found.has('$') || found.size > NAMES_CAP ? ['$'] : [...found]
+  const isWritten = (path: string) => namesOf(path).some(n => wrote.some(w => mayBe(w, n)))
+  const unseen = (w: string) => /[$\uE000]/.test(known(w))
+  // a blank: the text of a `<<<`
+  const given = (s: Stage) => s.words.some(isMark) || s.reads.some(r => /\s/.test(r) || unseen(r) || isWritten(r))
+  const own = new Set(stages.flatMap(({ words, defines }) => {
+    const [head = '', ...rest] = words
+    if (head === 'alias') return rest.map(w => w.split('=')[0]!)
+    // zsh's `function f g {`, `f g() {`
+    return head === 'function' ? rest.slice(0, rest.indexOf('{') < 0 ? 9 : rest.indexOf('{')) : defines && !ASSIGN.test(head) ? words.slice(0, 9) : []
+  }))
+  // `case $x in *.a|*.b) …;; *.c) …`: the patterns, each a stage's first word, are no glob that names a program
+  const isCase = (s: Stage) => s.words[0] === 'case'
+  const arms = new Set(!stages.some(isCase) ? [] : all.flatMap(p => {
+    const lead = p.slice(0, p.findIndex(s => s.closes === 1) + 1)
+    return lead.every(s => isCase(s) || ((s.closes === 1 || s.words.length === 1) && !given(s))) ? lead : []
+  }))
+  // what follows the `)` is a command of its own; the word before it may be one too (`(a; $X)`)
+  for (const s of arms) commands.get(s)![0]!.splice(1)
+  // `{ …; } <<EOF`, `… | while`, `exec < f`, `f <<EOF`: the stdin of what stands in or after it, or in the function
+  const shared = all.some(p => p.some((s, i) => (i > 0 && s.grouped && !arms.has(s)) || ((i > 0 || given(s)) && commands.get(s)!.some(([head]) => (head === undefined ? given(s) : own.has(head))))))
+  // zsh's `>! f cmd`: in bash the file is `!`
+  if (stages.some(s => s.writes.includes('!'))) return true
+  // a start-up file of each shell that starts after it
+  if (wrote.length > 0 && stages.some(s => s.words.some(w => /^(?:BASH_ENV|ZDOTDIR)=/.test(w) || (/^ENV=/.test(w) && (unseen(w) || isWritten(w.slice(4))))))) return true
+  // a file that the command writes and makes executable is one to run, by whatever program; one of unknown name only beside such a write
+  const isMadeRunnable = (path: string) => namesOf(path).some(n => (n !== '$' || wrote.includes('$')) && wrote.some(w => mayBe(w, n)))
+  if (stages.some(s => {
+    const args = s.words.slice(s.words.findIndex(w => basename(w) === 'chmod'))
+    return basename(args[0] ?? '') === 'chmod' && args.some(w => /^[0-7]*[1357][0-7]*$|[+=]\w*x/.test(w)) && args.some(isMadeRunnable)
+  })) return true
+  const isFed = (words: string[], s: Stage, stdin: boolean): boolean => {
+    const [head = '', ...args] = words
+    const path = head.replace(/\$\{[^}]*\}?/g, '$')
+    const first = basename(path)
+    // `sudo -s <<EOF`
+    if (head === '') return stdin && s.words.some(w => /^(?:sudo|doas)$/.test(basename(w)))
+    // zsh's `repeat 1 cmd`
+    if (head === 'repeat' || (isPattern(head) && !(arms.has(s) && words.length === 1))) return true
+    if (SETS.test(head) && args.some(w => !ASSIGN.test(w) && unseen(w))) return true
+    if (wrote.includes(fileName(head)) || (/[/$]/.test(path) && isWritten(head))) return true
+    if (/[$\uE000]/.test(first) && !SHELL.test(first)) {
+      const raw = s.raw.find(r => !isMark(r) && known(literal(r)) === head) ?? ''
+      // one word for each part of it: a command line
+      if ((/^\$(?!['"])|^\uE000/.test(raw) && !path.includes('/')) || /^"\$(?:@|\{[@=\uE128]|\{[^}]*\[[@*]\])/.test(raw)) return true
+      if (stdin || args.some(unseen)) return true
+    }
+    return shellsAt(words).some(at => {
+      const rest = words.slice(at + 1)
+      if (RUNS_TEXT.test(basename(words[at]!))) return stdin || rest.some(unseen)
+      if (at === 0 && isMade(head) && !SHELL.test(first)) return false
+      const end = optionsOf(rest)
+      const options = rest.slice(0, end)
+      if (options.some(isWritten)) return true
+      if (options.some(w => RUNS_ARGUMENT.test(w))) return stdin || rest.some(unseen)
+      const script = rest[end] ?? ''
+      // for a shell that a program starts, the next word may be the program's own
+      if (stdin && at > 0) return true
+      if (script === '' || options.some(w => /^-[a-z]*s/i.test(w))) return (at === 0 && !arms.has(s)) || stdin
+      return /^\/(?:dev|proc)\//.test(script) || isWritten(script) || (wrote.length > 0 && script.includes('{}')) || /^\$__$|\uE000/.test(basename(script))
+    })
+  }
+  return all.some(p => p.some((s, i) => commands.get(s)!.some(words => isFed(words, s, shared || i > 0 || given(s)))))
+}
+
+const STRING = /\$'(?:[^'\\]|\\.)*'|'[^']*'|"(?:[^"\\]|\\.)*"|\\./gs
+/** The quoted strings in the arguments of the programs that are not git and start no shell; one of unknown name may. */
+function textOf(stages: Stage[], known: Known): Set<string> {
+  const text = new Set<string>()
+  const read = new Set<string>()
+  for (const s of stages) {
+    const runs = commandsOf(s, known).some(words => shellsAt(words).length > 0 || words.some(w => basename(w) === 'git'))
+    for (const r of s.raw) for (const [string] of r.matchAll(STRING)) (runs || ASSIGNED.test(r) ? read : text).add(unmasked(string))
+  }
+  for (const string of read) text.delete(string)
+  return text
+}
+
+/** A line end or a tab as `printf`, `echo -e` and `$'…'` spell it. */
+const BREAKS = /\\(?:n|0{0,2}12|x0?[aA](?![\da-fA-F])|[uU]0*[aA](?![\da-fA-F])|c[jJ]|(t|0{0,2}11|x0?9(?![\da-fA-F])|[uU]0*9(?![\da-fA-F])|c[iI]))/g
+const BREAK = new RegExp(BREAKS.source)
+
+/** `command` without the quoted messages of its git commands: a `\n` in one ends no line. What follows a substitution that holds a quote or
+ *  a backslash stays. It needs no parse, for it is used where there is none too. */
+function withoutMessages(command: string): string {
+  let at: 'start' | 'wrapper' | 'git' | 'option' | 'message' | 'other' = 'start'
+  let end = 0
+  return command.replace(/\$?"(?:[^"\\]|\\.)*"|\$'(?:[^'\\]|\\.)*'|'[^']*'|\\.|[\n;|&()`]|[^\s;|&()`'"\\]+/gs, (w, offset: number) => {
+    const glued = offset === end
+    end = offset + w.length
+    const quoted = /^\$?['"]/.test(w)
+    if (/^[\n;|&()`]/.test(w)) at = 'start'
+    else if (at === 'message' ? glued : at === 'option' && quoted) {
+      const own = /^\$?"/.test(w) ? /^(?:[^$`]|\$(?!\()|\$\([^()'"`\\]*\)|`[^'"`\\]*`)*/.exec(w)![0] : w
+      at = own.length < w.length ? 'git' : 'message'
+      return `x${w.slice(own.length)}`
+    } else if (at === 'start' || at === 'wrapper') {
+      if (basename(w) === 'git') at = 'git'
+      else if (WRAPPER.test(basename(w))) at = 'wrapper'
+      else if (at === 'start' && !quoted && !KEYWORD.test(w) && !ASSIGN.test(w)) at = 'other'
+    } else if (at !== 'other') at = /^(?:-[a-ln-zA-EG-Z]*m|--message=?)$/.test(w) ? 'option' : 'git'
+    return w
+  })
+}
+
+/** For the git-hooks guard: the words that the shell itself runs. A heredoc body goes and a `git …` in a quoted argument is blunted:
+ *  they are text for a program, unless a shell in the command is given such text or the parse is not certain. Each git command
+ *  with a multi-line argument, also one in a text for a shell, is added on one line, and a text for a shell with its `\n` as line
+ *  ends (the script reads line by line). */
 export function withoutDataBodies(command: string): string {
-  if (!command.includes('\n')) return command
-  const parsed = parse(command)
-  return [parsed ? replaced(command, parsed.bodies, dataBodies(command, parsed) ?? []) : command, ...gitLines(parsed?.all ?? pipelines(command))].join('\n')
+  if (!/['"\n]/.test(command)) return command
+  const withLines = (text: string, all: Stage[][], printed: string[]) =>
+    [text, ...(command.includes('\n') ? gitLines(all) : []), ...printed.filter(p => BREAK.test(p)).map(p => p.replace(BREAKS, (_m, tab) => (tab ? '\t' : '\n')))].join('\n')
+  const parsed = read(command)
+  const runs = (parsed?.bodies ?? []).map(b => expansions(command, b))
+  const all = parsed ? [parsed, ...runs].flatMap(p => p?.all ?? []) : pipelines(command)
+  const values = valuesOf(all.flat())
+  const known = readerOf(values)
+  const sure = addTexts(all, values, known)
+  if (!parsed || parsed.files || !sure || feedsShell(all, values, known)) {
+    const given = linesGiven((parsed?.bodies ?? []).map(b => command.slice(b.start, b.stop)), all.flat().filter(s => headOf(s.words) !== 'git'))
+    return withLines(command, [...all, ...given], [withoutMessages(command)])
+  }
+  const strings = textOf(parsed.all.flat(), known)
+  const edits = [
+    ...parsed.bodies.flatMap((b, n) => (runs[n] ? [{ ...b, text: runs[n]!.raw }] : [])),
+    ...parsed.strings.flatMap(({ start, end }) => {
+      const string = command.slice(start, end)
+      return strings.has(string) ? [{ start, end, text: string.replace(/git(?=\s)/g, 'x') }] : []
+    }),
+  ]
+  const shells = all.flat().filter(s => commandsOf(s, known).some(words => shellsAt(words).length > 0))
+  const text = replaced(command, edits.sort((a, b) => a.start - b.start))
+  return withLines(text, [...all, ...linesGiven([], shells)], shells.flatMap(s => s.raw.map(unmasked)))
 }
 
 const HOOK_PATH = /(?:\.husky|\.git\/+hooks)(?![\w.-])/i
